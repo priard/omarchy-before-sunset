@@ -426,9 +426,6 @@ Panel {
   // The entry as it stands in shell.json. updateEntryInline replaces the whole
   // entry, so a write has to carry every key forward or settings this panel does
   // not surface (offsets, twilight) would be erased by a click on a mode button.
-  // Read from the live config rather than trusting the injected `settings`: if
-  // that injection ever failed, merging into an empty object would quietly wipe
-  // the theme names instead of failing loudly.
   function currentEntry() {
     var config = shellConfig()
     if (config) {
@@ -446,7 +443,7 @@ Panel {
       if (inPlugins) return inPlugins
     }
 
-    return settings ? settings : ({})
+    return null
   }
 
   // Omarchy 4.0.3 replaced the injected shell with a scoped API that exposes
@@ -480,7 +477,10 @@ Panel {
       return
     }
 
+    // Wait for a real entry if the shell is still catching up. Writing here
+    // without one would replace the existing settings with a partial entry.
     var base = currentEntry()
+    if (!base) return
     var entry = ({ id: moduleName })
     for (var key in base) if (key !== "id") entry[key] = base[key]
     for (var change in changes) entry[change] = changes[change]
