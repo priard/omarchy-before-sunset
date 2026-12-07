@@ -63,7 +63,9 @@ Item {
 
   // This plugin's own entry in shell.json. Re-evaluates whenever the shell
   // reloads its config, so edits take effect without restarting anything.
-  readonly property var fromShell: shellConfig ? findSettings(shellConfig) : ({})
+  readonly property var shellEntry: findSettings(shellConfig)
+  readonly property bool entryFound: shellEntry !== null
+  readonly property var fromShell: shellEntry || ({})
 
   // Omarchy 4.5 refreshes `barConfig` before its own config has caught up, so
   // a plugin is handed the entry as it stood one write ago. Pressing Auto
@@ -104,8 +106,7 @@ Item {
     // scoped API there is nothing but `bar`, so a widget kept in `plugins[]`
     // rather than on the bar is invisible there — which is also the one place
     // this plugin has no bar entry to be configured from.
-    var inPlugins = findInList(config ? config.plugins : null)
-    return inPlugins ? inPlugins : ({})
+    return findInList(config ? config.plugins : null)
   }
 
   function findInList(entries) {
@@ -1204,7 +1205,9 @@ Item {
   }
 
   function seedSlots() {
-    if (configured || currentTheme === "" || themes.length === 0) return
+    // An empty read can hand us the defaults for a moment. An entry with just
+    // its id is a fresh install; a missing entry needs the shell to catch up.
+    if (!entryFound || configured || currentTheme === "" || themes.length === 0) return
 
     var mode = themeMode(currentTheme)
     if (mode !== "light" && mode !== "dark") mode = "dark"
@@ -1229,6 +1232,10 @@ Item {
   // ------------------------------------------------------------- switching
 
   function persist(changes) {
+    // The shell replaces the whole entry. Wait for a real base rather than
+    // writing one from defaults while the config catches up.
+    if (!entryFound && !written) return
+
     if (!shell || typeof shell.updateEntryInline !== "function") {
       console.warn("before-sunset: no shell to persist through")
       return
