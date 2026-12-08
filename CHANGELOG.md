@@ -5,6 +5,34 @@ Notable changes to Before Sunset.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] - 2026-12-08
+
+### Fixed
+
+- **No helper can hang on a device that stops answering.** Every call to a
+  native tool (`hyprctl`, `pactl`, `udevadm`, `sudo asdcontrol`, Omarchy's
+  brightness and audio helpers) now runs under `timeout`, with TERM after five
+  to fifteen seconds and KILL two seconds later. A wedged display or sound
+  server used to be able to leave a probe running for good, and with it every
+  later probe waiting behind it. The location lookup gets the same treatment
+  in the shell: a lookup that hangs or never starts is stopped after ten
+  seconds and counted as a failure, so the retries carry on.
+- **The README describes the `asdcontrol` sudoers rule as it is.** It said the
+  rule allowed `asdcontrol` with any arguments. Omarchy's rule denies arbitrary
+  arguments and allows exactly the three forms this plugin uses.
+
+### Changed
+
+- `asdcontrol` is called by its full path, and only ever with a
+  `/dev/(usb/)hiddevN` path, the only shape the sudoers rule allows anyway.
+- A theme name that could climb out of the themes folder or read as an
+  option (`..`, `/`, a leading `-` or `.`) is treated as no theme.
+- The location helper runs curl with a fixed environment and no proxy, and a
+  deeply nested answer is rejected instead of crashing it.
+- `pgrep` looks only at your own `hyprsunset`; a sink name that starts with a
+  dash is refused rather than passed to `pactl`.
+- The removal instructions no longer go through a fixed file in `/tmp`.
+
 ## [0.10.0] - 2026-12-08
 
 ### Added

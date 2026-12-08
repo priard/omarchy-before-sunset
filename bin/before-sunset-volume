@@ -20,6 +20,13 @@
 
 set -uo pipefail
 
+# Every native call has a hard deadline, so a wedged device, compositor or
+# sound server cannot hold the shell's Process open: timeout sends TERM, then
+# KILL two seconds later, and the call reads as a failure. The functions stand
+# in for the commands; timeout itself runs the real binary, not the function.
+omarchy-audio-output-sink() { /usr/bin/timeout -k 2 5 omarchy-audio-output-sink "$@"; }
+pactl() { /usr/bin/timeout -k 2 5 /usr/bin/pactl "$@"; }
+
 target=${1:-}
 fade=${2:-20}
 direction=${3:-both}
@@ -30,6 +37,8 @@ direction=${3:-both}
 
 sink=$(omarchy-audio-output-sink 2>/dev/null)
 [[ -n $sink ]] || { echo "no audio sink to control" >&2; exit 1; }
+# pactl takes no --, so a name that starts with a dash would read as an option.
+[[ $sink != -* ]] || { echo "unexpected sink name" >&2; exit 1; }
 
 read_percent() {
   pactl get-sink-volume "$sink" 2>/dev/null |

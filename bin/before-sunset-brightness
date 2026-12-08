@@ -16,7 +16,7 @@
 # moves. Addressing the devices ourselves is the only way both of them dim.
 #
 # Which device is which monitor, though, is not knowable: a display's EDID
-# serial (0x7F572A18) and its USB serial (00008030-001D196826F8802E) have
+# serial (0x12345678) and its USB serial (00000000-0000000000000000) have
 # nothing in common. So Apple displays are targets in their own right rather
 # than being tied to a connector, and the caller is expected to say so.
 #
@@ -39,6 +39,17 @@
 
 set -uo pipefail
 
+# Every native call has a hard deadline, so a wedged device, compositor or
+# sound server cannot hold the shell's Process open: timeout sends TERM, then
+# KILL two seconds later, and the call reads as a failure. The functions stand
+# in for the commands; timeout itself runs the real binary, not the function.
+# DDC over i2c is slow by nature, a second or two per read, hence its margin.
+hyprctl() { /usr/bin/timeout -k 2 5 /usr/bin/hyprctl "$@"; }
+udevadm() { /usr/bin/timeout -k 2 5 /usr/bin/udevadm "$@"; }
+sudo() { /usr/bin/timeout -k 2 10 /usr/bin/sudo "$@"; }
+omarchy-brightness-display() { /usr/bin/timeout -k 2 10 omarchy-brightness-display "$@"; }
+omarchy-brightness-display-ddc() { /usr/bin/timeout -k 2 15 omarchy-brightness-display-ddc "$@"; }
+
 # Never leave a screen too dark to find the setting that did it. DDC clamps to
 # 1% on its own, which is close enough to off to frighten someone.
 FLOOR=5
@@ -48,14 +59,14 @@ apple_devices() {
   local path
 
   for path in /dev/usb/hiddev* /dev/hiddev*; do
-    [[ -e $path ]] && paths+=("$path")
+    [[ -e $path ]] && hiddev_path "$path" && paths+=("$path")
   done
 
   ((${#paths[@]} > 0)) || return 0
 
   # --detect prints one SUPPORTED line per Apple display it can drive; every
   # other hiddev on the machine (keyboards, the odd docking station) is quiet.
-  sudo -n asdcontrol --detect "${paths[@]}" 2>/dev/null |
+  sudo -n /usr/bin/asdcontrol --detect "${paths[@]}" 2>/dev/null |
     awk -F: '/USB Monitor.*SUPPORTED/ { print $1 }'
 }
 
@@ -70,9 +81,16 @@ usb_serial() {
   cat "$dir/serial"
 }
 
+# The only device paths Omarchy's sudoers rule lets asdcontrol open, checked
+# here too so nothing else is ever handed across the privilege boundary.
+hiddev_path() {
+  [[ $1 =~ ^/dev/(usb/)?hiddev[0-9]+$ ]]
+}
+
 apple_percent() {
+  hiddev_path "$1" || return 1
   # asdcontrol reports the raw value out of 60000, the same scale it takes.
-  sudo -n asdcontrol "$1" 2>/dev/null |
+  sudo -n /usr/bin/asdcontrol "$1" 2>/dev/null |
     awk -F= '/BRIGHTNESS=/ { print int($2 * 100 / 60000); found = 1; exit } END { exit !found }'
 }
 
@@ -221,7 +239,8 @@ write_percent() {
     ;;
   apple:*)
     device=$(resolve_apple_device "${id#apple:}") || return 1
-    sudo -n asdcontrol "$device" -- "${target}%" >/dev/null 2>&1
+    hiddev_path "$device" || return 1
+    sudo -n /usr/bin/asdcontrol "$device" -- "${target}%" >/dev/null 2>&1
     return
     ;;
   *)
