@@ -93,6 +93,7 @@
   "schedule.dayFrom": "Day from",
   "schedule.fixed": "Fixed hours",
   "schedule.needsLocation": "Sunrise and sunset need a location. Set one in the Weather widget, or run:\nomarchy-weather-location --set \"City\" lat,lon",
+  "schedule.autoLocation": "Detect from this network (asks geo.omarchy.org, which sees your IP address)",
   "schedule.nightFrom": "Night from",
   "schedule.pinnedNote": "Pinned, so the schedule is not running: nothing here moves the theme, the brightness or the volume until Auto takes over. The night light keeps going, because it has hours of its own.",
   "schedule.sensor": "Light sensor",

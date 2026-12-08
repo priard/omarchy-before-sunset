@@ -36,6 +36,8 @@ Panel {
   readonly property string side: service ? String(service.side) : ""
   readonly property bool hasLocation: service ? service.hasLocation === true : false
   readonly property string locationName: service ? String(service.locationName) : ""
+  readonly property bool autoLocationOffered: service ? service.autoLocationOffered === true : false
+  readonly property bool autoLocationOn: service ? service.autoLocationOn === true : false
   readonly property real nextTransition: service ? service.nextTransition : 0
   readonly property string dayTheme: service ? String(service.dayTheme) : ""
   readonly property string nightTheme: service ? String(service.nightTheme) : ""
@@ -1536,6 +1538,37 @@ Panel {
               font.family: root.face
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
+            }
+
+            // Off by default: the lookup shows this machine's public IP address
+            // to geo.omarchy.org, and until now the plugin made no requests.
+            Item {
+              visible: root.autoLocationOffered
+              width: parent.width
+              height: Math.max(autoLocationLabel.height, autoLocationSwitch.height)
+
+              Text {
+                textFormat: Text.PlainText
+                id: autoLocationLabel
+                anchors.left: parent.left
+                anchors.right: autoLocationSwitch.left
+                anchors.rightMargin: Style.space(12)
+                anchors.verticalCenter: parent.verticalCenter
+                text: tr.t("schedule.autoLocation", "Detect from this network (asks geo.omarchy.org, which sees your IP address)")
+                color: root.dim
+                font.family: root.face
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WordWrap
+              }
+
+              ToggleSwitch {
+                id: autoLocationSwitch
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                checked: root.autoLocationOn
+                foreground: root.fg
+                onToggled: root.persist({ autoLocation: !root.autoLocationOn })
+              }
             }
 
             // ---------------------------------------------- sun

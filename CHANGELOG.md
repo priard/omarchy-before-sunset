@@ -5,6 +5,32 @@ Notable changes to Before Sunset.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-08
+
+### Added
+
+- **The sun without typing in a place.** With no location set for the plugin
+  or the weather widget, the schedule can now ask `geo.omarchy.org` where this
+  network is, the same lookup Omarchy's weather panel makes. It is off by
+  default, because the request shows your public IP address: turn on **Detect
+  from this network** in the schedule section, or set `"autoLocation": true`.
+  It looks again after a resume and when the machine comes back online, keeps
+  the last answer for when it cannot reach the service, and never polls.
+  Contributed by @LordMelkor in #13; closes #12.
+
+### Fixed
+
+- **Settings survive a config the shell has not finished reading.** For a
+  moment during a rewrite the plugin could see no entry of its own, take
+  itself for a fresh install and write one, which replaced the schedule, the
+  offsets and the night light with nothing but the two themes. It now waits
+  for its entry before it writes. Contributed by @LordMelkor in #14.
+- **A switch that piled up behind a slow one is decided again.** A theme
+  queued while another was still applying used to be applied as it was, even
+  when a pin, a manual pick or the turn of the day had made it stale in the
+  meantime. The schedule is now worked out afresh once the first switch lands.
+  Contributed by @LordMelkor in #13.
+
 ## [0.9.1] - 2026-11-06
 
 ### Fixed

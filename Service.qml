@@ -1,7 +1,9 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Networking
 import "Sun.js" as Sun
+import "LocationState.js" as LocationState
 
 // Keeps the Omarchy theme in step with the sun: one theme for the day half,
 // another for the night half. Either slot may hold any theme — two light
@@ -894,19 +896,97 @@ Item {
   // ------------------------------------------------------------- location
 
   property var storedLocation: ({ name: "", latitude: null, longitude: null })
+  // False until weather.json has been read or found missing, so a shared
+  // location is never mistaken for none and a lookup started for nothing.
+  property bool storedLocationKnown: false
+  property var detectedLocation: ({ name: "", latitude: null, longitude: null })
 
   readonly property real configuredLatitude: numberSetting("latitude")
   readonly property real configuredLongitude: numberSetting("longitude")
-  readonly property bool hasConfiguredCoordinates: !isNaN(configuredLatitude) && !isNaN(configuredLongitude)
+  readonly property bool hasConfiguredCoordinates: LocationState.coordinates(configuredLatitude, configuredLongitude)
+
+  // Detection asks geo.omarchy.org, which sees the public IP address, so it is
+  // opt-in, and only offered where nothing else gives a location.
+  readonly property bool autoLocationOn: setting("autoLocation", false) === true
+  readonly property bool autoLocationOffered: storedLocationKnown && !hasConfiguredCoordinates
+    && storedLocation.latitude === null
+  readonly property bool autoLocationEnabled: autoLocationOn && autoLocationOffered
+  readonly property var effectiveLocation: storedLocation.latitude !== null ? storedLocation
+    : (autoLocationEnabled ? detectedLocation : ({ name: "", latitude: null, longitude: null }))
 
   readonly property real latitude: hasConfiguredCoordinates ? configuredLatitude
-    : (storedLocation && storedLocation.latitude !== null ? storedLocation.latitude : NaN)
+    : (effectiveLocation.latitude !== null ? effectiveLocation.latitude : NaN)
   readonly property real longitude: hasConfiguredCoordinates ? configuredLongitude
-    : (storedLocation && storedLocation.longitude !== null ? storedLocation.longitude : NaN)
+    : (effectiveLocation.longitude !== null ? effectiveLocation.longitude : NaN)
   readonly property bool hasLocation: !isNaN(latitude) && !isNaN(longitude)
   readonly property string locationName: hasConfiguredCoordinates
     ? String(setting("locationName", ""))
-    : String(storedLocation && storedLocation.name ? storedLocation.name : "")
+    : String(effectiveLocation.name || "")
+
+  property var locationState: LocationState.initial()
+  property string lookupOutput: ""
+  // The helper prints one short line; anything past this is not its answer.
+  readonly property int lookupMaxBytes: 4096
+
+  function locationEvent(event) {
+    locationState = LocationState.transition(locationState, event)
+    if (locationState.phase === "waiting") {
+      if (!locationRefresh.running) {
+        locationRefresh.interval = locationState.delay
+        locationRefresh.start()
+      }
+    } else locationRefresh.stop()
+  }
+
+  function finishLocationLookup() {
+    var result = null
+    try { result = JSON.parse(lookupOutput) } catch (e) {}
+    lookupOutput = ""
+    var fresh = !!result && result.fresh === true
+    // Ignore a response from a network that changed during the lookup, or
+    // from an attempt superseded by a manually configured location.
+    if (locationState.enabled && !locationState.dirty && result && result.location) {
+      var parsed = parseLocation(JSON.stringify(result.location))
+      if (parsed.latitude !== null) detectedLocation = parsed
+      else fresh = false
+    }
+    locationEvent(fresh ? "success" : "failure")
+  }
+
+  Process {
+    id: autoLocationProcess
+    command: ["/usr/bin/python3", "-I", "-S", root.pluginFile("bin/before-sunset-auto-location")]
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        root.lookupOutput += chunk
+        if (root.lookupOutput.length > root.lookupMaxBytes) {
+          root.lookupOutput = ""
+          autoLocationProcess.signal(9)
+        }
+      }
+    }
+    onExited: Qt.callLater(root.finishLocationLookup)
+  }
+
+  Timer {
+    id: locationRefresh
+    onTriggered: {
+      root.locationEvent("start")
+      if (root.locationState.phase === "lookup" && !autoLocationProcess.running) {
+        root.lookupOutput = ""
+        autoLocationProcess.running = true
+      }
+    }
+  }
+
+  // A new network can place the machine somewhere else. Coming back online is
+  // the signal Omarchy's weather panel uses too; there is no periodic poll.
+  readonly property bool online: Networking.connectivity === NetworkConnectivity.Full
+  onOnlineChanged: if (online && autoLocationEnabled) locationEvent("request")
+
+  onAutoLocationEnabledChanged: locationEvent(autoLocationEnabled ? "enable" : "disable")
+  onDetectedLocationChanged: Qt.callLater(evaluate)
 
   // ----------------------------------------------------------------- state
 
@@ -1108,7 +1188,7 @@ Item {
       // then. Applying the schedule is the honest move.
     }
 
-    if (desired === "" || currentTheme === desired) return
+    if (desired === "" || currentTheme === desired || desired === pendingTheme) return
 
     applyTheme(scheduledTheme)
   }
@@ -1184,7 +1264,7 @@ Item {
     // omarchy-theme-set serialises itself with a lock, but queueing here keeps
     // a second switch from piling up behind a slow retint.
     if (themeProcess.running) {
-      queuedTheme = slug
+      if (slug !== pendingTheme) queuedTheme = slug
       return
     }
 
@@ -1606,8 +1686,8 @@ Item {
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: root.storedLocation = root.parseLocation(text())
-    onLoadFailed: root.storedLocation = ({ name: "", latitude: null, longitude: null })
+    onLoaded: { root.storedLocation = root.parseLocation(text()); root.storedLocationKnown = true }
+    onLoadFailed: { root.storedLocation = ({ name: "", latitude: null, longitude: null }); root.storedLocationKnown = true }
   }
 
   // Same shape omarchy-weather-location writes: {"name", "latitude", "longitude"}.
@@ -1621,7 +1701,7 @@ Item {
 
       var lat = parseFloat(data.latitude)
       var lon = parseFloat(data.longitude)
-      var hasCoordinates = !isNaN(lat) && !isNaN(lon)
+      var hasCoordinates = LocationState.coordinates(lat, lon)
 
       return {
         name: typeof data.name === "string" ? data.name.trim() : "",
@@ -1666,16 +1746,14 @@ Item {
     // same theme.
     onExited: function(exitCode) {
       if (exitCode !== 0) root.pendingTheme = ""
+      themeNameFile.reload()
       Qt.callLater(root.probeBackground)
 
-      if (root.queuedTheme !== "") {
-        var next = root.queuedTheme
-        root.queuedTheme = ""
-        // A switch that piled up while another was draining is often already
-        // satisfied by the time the first one lands. Retinting the whole
-        // desktop to the theme it is already showing is pure noise.
-        if (next !== root.currentTheme) root.applyTheme(next)
-      }
+      // Recompute from current settings; a queued target may be obsolete
+      // after a pin, pause, manual choice, or a solar boundary.
+      var hadQueued = root.queuedTheme !== ""
+      root.queuedTheme = ""
+      if (exitCode === 0 && hadQueued) Qt.callLater(root.evaluate)
     }
   }
 
@@ -1739,13 +1817,14 @@ Item {
     // all night to change, and the schedule is about to be computed from it.
     if (configMode === "auto" && configAutoMode === "sensor") probeSensor()
     probeBrightness()
+    if (autoLocationEnabled) locationEvent("request")
     evaluate()
     wakeSettle.restart()
   }
 
   // Probed once at startup even when the sensor is not in use, so the panel can
   // offer the option only on machines that actually have one.
-  Component.onCompleted: { loadThemes(); probeSensor(); probeBrightness() }
+  Component.onCompleted: { loadThemes(); probeSensor(); probeBrightness(); if (autoLocationEnabled) locationEvent("enable") }
 
   onSettingsChanged: Qt.callLater(evaluate)
   onStoredLocationChanged: Qt.callLater(evaluate)
