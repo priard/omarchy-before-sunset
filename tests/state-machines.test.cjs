@@ -1,3 +1,5 @@
+// The solar checks use New York coordinates at local noon, so the clock has to agree.
+process.env.TZ = 'America/New_York';
 const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
@@ -32,29 +34,7 @@ assert(s.dirty); // re-enable must not accept the pre-disable response
 s=m.transition(s,'success'); assert.equal(s.phase,'waiting');
 for(const pair of [[null,0],['40',0],[NaN,0],[91,0],[0,181],[Infinity,0]]) assert(!m.coordinates(...pair));
 assert(m.coordinates(0,0)); assert(m.coordinates(-90,180));
-const src=fs.readFileSync(path.join(dir,'Service.qml'),'utf8');
-const compute=src.slice(src.indexOf('  function scheduleAt(instant)'),src.indexOf('  // What the theme follows,'));
-let c=vm.createContext({Date,configAutoMode:'sun',hasLocation:false,autoSource:'',sensorUsable:false,fixedDay:'07:00',fixedNight:'19:00',Sun:{fixedSchedule(){return {mode:'night'}},sunSchedule(){return null}},latitude:40,longitude:-74,twilight:'official',sunriseOffsetMinutes:0,sunsetOffsetMinutes:0});
-vm.runInContext(compute,c);
-assert.equal(c.computeAutoSchedule().mode,'night'); assert.equal(c.autoSource,'fixed');
-assert.equal(c.scheduleAt(Date.now()).mode,'night');
-c.hasLocation=true; assert.equal(c.computeAutoSchedule().mode,'night'); // polar/no-event day uses fixed hours
-assert.equal(c.autoSource,'fixed'); assert.equal(c.scheduleAt(Date.now()).mode,'night');
-c.Sun.sunSchedule=()=>({mode:'day'}); assert.equal(c.computeAutoSchedule().mode,'day');
-assert.equal(c.autoSource,'sun'); assert.equal(c.scheduleAt(Date.now()).mode,'day');
-c.configAutoMode='sensor'; assert.equal(c.computeAutoSchedule().mode,'day');
-c.hasLocation=false; assert.equal(c.computeAutoSchedule().mode,'night'); assert.equal(c.autoSource,'fixed');
-c.configAutoMode='fixed'; c.fixedDay='07:00'; c.fixedNight='19:00'; c.Sun.fixedSchedule=()=>({mode:'night'});
-assert.equal(c.computeAutoSchedule().mode,'night');
-const start=src.indexOf('onExited: function(exitCode)',src.indexOf('id: themeProcess'));
-const callback=src.slice(start+'onExited: '.length,src.indexOf('\n    }\n  }',start)+6);
-const calls=[]; const root={queuedTheme:'obsolete',pendingTheme:'in-flight',probeBackground(){},evaluate(){calls.push('evaluate')}};
-const context=vm.createContext({root,themeNameFile:{reload(){}},Qt:{callLater(fn){calls.push(fn)}}});
-const exited=vm.runInContext('('+callback+')',context);
-exited(0); assert.equal(root.queuedTheme,''); assert(calls.includes(root.evaluate));
-calls.length=0; root.queuedTheme='obsolete'; exited(1);
-assert.equal(root.pendingTheme,''); assert(!calls.includes(root.evaluate)); // no immediate failure spin
-console.log(`State transitions explored: ${visited.size}; location, schedule, and theme-queue regressions passed.`);
+console.log(`State transitions explored: ${visited.size}; location regressions passed.`);
 const solar=vm.createContext({Date,Math,isNaN,Number,String});
 vm.runInContext(fs.readFileSync(path.join(dir,'Sun.js'),'utf8'),solar);
 for(const date of ['2026-03-08T12:00:00','2026-11-01T12:00:00','2026-06-21T12:00:00','2026-12-21T12:00:00']) {

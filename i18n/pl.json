@@ -95,6 +95,7 @@
   "schedule.dayFrom": "Dzień od",
   "schedule.fixed": "Stałe godziny",
   "schedule.needsLocation": "Wschód i zachód słońca wymagają lokalizacji. Ustaw ją w widżecie Pogoda albo uruchom:\nomarchy-weather-location --set \"Miasto\" lat,lon",
+  "schedule.autoLocation": "Wykryj z tej sieci (pyta geo.omarchy.org, który widzi Twój adres IP)",
   "schedule.nightFrom": "Noc od",
   "schedule.pinnedNote": "Przypięte, więc harmonogram nie działa: nic tutaj nie zmienia motywu, jasności ani głośności, dopóki nie przejmie Auto. Światło nocne działa dalej, bo ma własne godziny.",
   "schedule.sensor": "Czujnik światła",

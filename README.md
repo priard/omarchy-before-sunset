@@ -1,6 +1,6 @@
 # Before Sunset
 
-**Version 0.9.1** · [what changed](CHANGELOG.md)
+**Version 0.10.0** · [what changed](CHANGELOG.md)
 
 Follow the sun: one Omarchy theme through the day, another through the night,
 each with its own wallpaper and its own answer to whether the top bar should be
@@ -164,6 +164,13 @@ rm ~/.local/state/omarchy/settings/before-sunset.json
 Delete it before reinstalling if you want the plugin to seed itself from scratch
 rather than pick up where it left off.
 
+If you turned on `autoLocation`, the last detected place stays too, in its own
+directory:
+
+```bash
+rm -r ~/.cache/before-sunset
+```
+
 If the shell was not running when you removed the plugin, the entry cannot have
 been dropped from the config and will still be there. This takes it out of the
 bar layout and the plugins list, wherever it ended up:
@@ -243,15 +250,24 @@ omarchy-weather-location --set "Warsaw" 52.22977,21.01178
 Changing it there changes the schedule here. Setting `latitude` and
 `longitude` in this plugin's own settings overrides it.
 
-When neither source supplies valid coordinates, the service detects an approximate
-location through `https://geo.omarchy.org/`. This sends the public IP address to
-that service. A valid response is cached in
-`~/.cache/omarchy/before-sunset-location.json` for use after lookup failures.
-Manual plugin coordinates and the shared weather location always take priority.
+### Detecting it from the network
 
-Lookups run after startup, resume and NetworkManager events, with a ten-second
-coalescing delay. Failed lookups retry after 30 seconds, two minutes and ten
-minutes, then stop until another event. There is no periodic location polling.
+With neither of those set, the schedule falls back to fixed hours. If you would
+rather have the sun without typing in a place, turn on **Detect from this
+network** in the panel's schedule section, or set `"autoLocation": true`. It is
+off by default, and offered only while no other location is known.
+
+Detection asks `https://geo.omarchy.org/`, the same service Omarchy's weather
+panel uses to place the machine. The request carries nothing but your public
+IP address, which is what the answer is worked out from: a city and its
+coordinates. The last good answer is kept in `~/.cache/before-sunset/location.json`,
+so a lookup that fails (offline, a captive portal) still has a place to use.
+The plugin's own setting and the shared weather location always win over it.
+
+A lookup runs ten seconds after the shell starts, after a resume, and when the
+machine comes back online. A failed one is retried after 30 seconds, two
+minutes and ten minutes, then left until the next of those events. There is no
+periodic polling.
 
 ## Light sensor
 
@@ -605,6 +621,7 @@ the same precedence the shell's own `updateEntryInline` uses.
 | `sunsetOffsetMinutes` | `0` | Shifts the evening switch. Negative is earlier. |
 | `fixed` | `{"day":"07:00","night":"19:00"}` | Clock times for `autoMode: "fixed"`, and the fallback during polar day or polar night. |
 | `latitude` / `longitude` | — | Override the shared weather location for this plugin only. |
+| `autoLocation` | `false` | With no other location known, detect one from this network's public IP through `geo.omarchy.org`. |
 | `notify` | `false` | Send a desktop notification on each switch and each adoption. |
 | `sensor` | — | `{"threshold": 0, "hysteresis": 0.15, "dwellSeconds": 45, "device": ""}` for `autoMode: "sensor"`. A threshold of `0` means not calibrated yet; an empty `device` averages every sensor found. |
 | `volume` | — | `{"night": 25, "day": null, "fadeSeconds": 20}`. Percentages; `null` leaves that side alone. `0` is a real target, meaning silence. |
@@ -704,7 +721,7 @@ bin/before-sunset-transparent  set the bar's transparency, from outside the shel
 
 A stock Omarchy 4. Nothing to install.
 
-The plugin shells out only to `bash`, `jq`, coreutils, and Omarchy's own
+The plugin shells out only to `bash`, `jq`, `python3`, coreutils, and Omarchy's own
 commands — `omarchy-theme-set`, `omarchy-theme-bg-set`, `omarchy-theme-color`,
 `omarchy-theme-switcher`, `omarchy-menu-images`, `omarchy-audio-output-sink`,
 `omarchy-notification-send`, `omarchy-brightness-display`, `omarchy-bar` — plus `pactl` for
@@ -717,16 +734,21 @@ its base packages along with the `/etc/sudoers.d` rule that lets it run without 
 password. That rule is Omarchy's own file and grants exactly one command —
 `NOPASSWD: /usr/bin/asdcontrol` — which this plugin reads and never installs,
 edits or removes. Every call passes `-n`, so where the rule is absent the
-displays simply do not appear in the list and nothing prompts. Sunrise and sunset are computed locally. Automatic location detection uses
-`curl` for the geo lookup and `nmcli monitor` for network change events.
+displays simply do not appear in the list and nothing prompts.
+
+It makes no network requests unless you turn on `autoLocation`: sunrise and
+sunset are arithmetic, not an API call. With it on, `curl` asks
+`geo.omarchy.org` for a location, through a small Python helper that caps the
+answer and keeps the cache file to itself. Nothing else ever leaves the machine.
 
 It listens on the system bus for logind's resume announcement, which is a
 broadcast signal: received with no privileges, and nothing is sent back.
 
 It reads `/sys/bus/iio/devices/` for a light sensor, sets the output volume and
-the screen colour temperature when you ask it to, and writes its settings to its own entry in `~/.config/omarchy/shell.json` and
-`~/.local/state/omarchy/settings/before-sunset.json`, and caches detected location
-in `~/.cache/omarchy/before-sunset-location.json`. It changes the bar's
+the screen colour temperature when you ask it to, and writes to its own entry
+in `~/.config/omarchy/shell.json`, to
+`~/.local/state/omarchy/settings/before-sunset.json`, and, only with
+`autoLocation` on, to `~/.cache/before-sunset/location.json`. It changes the bar's
 background (`transparent` before Omarchy 4.5) when a theme's remembered preference or an undecodable
 wallpaper calls for it.
 
@@ -746,12 +768,13 @@ Run the automated regression checks from the repository root:
 ```bash
 node tests/state-machines.test.cjs
 python3 tests/location-cache.test.py
-bash -n bin/before-sunset-auto-location
 ```
 
-The tests cover location state transitions and cache validation, solar boundaries,
-missing solar schedules and stale theme queues. They do not replace a live shell
-test of startup, suspend/resume and network changes.
+They cover the location state machine, sunrise and sunset around both 2026
+clock changes, and the location helper's limits: response size, the shape of
+an answer, and a cache path someone else has planted a symlink or a FIFO on.
+They do not replace a live shell test of startup, suspend/resume and network
+changes.
 
 ## Changelog
 

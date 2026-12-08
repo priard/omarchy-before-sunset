@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Networking
 import "Sun.js" as Sun
 import "LocationState.js" as LocationState
 
@@ -895,12 +896,23 @@ Item {
   // ------------------------------------------------------------- location
 
   property var storedLocation: ({ name: "", latitude: null, longitude: null })
+  // False until weather.json has been read or found missing, so a shared
+  // location is never mistaken for none and a lookup started for nothing.
+  property bool storedLocationKnown: false
   property var detectedLocation: ({ name: "", latitude: null, longitude: null })
-  readonly property var effectiveLocation: storedLocation.latitude !== null ? storedLocation : detectedLocation
 
   readonly property real configuredLatitude: numberSetting("latitude")
   readonly property real configuredLongitude: numberSetting("longitude")
   readonly property bool hasConfiguredCoordinates: LocationState.coordinates(configuredLatitude, configuredLongitude)
+
+  // Detection asks geo.omarchy.org, which sees the public IP address, so it is
+  // opt-in, and only offered where nothing else gives a location.
+  readonly property bool autoLocationOn: setting("autoLocation", false) === true
+  readonly property bool autoLocationOffered: storedLocationKnown && !hasConfiguredCoordinates
+    && storedLocation.latitude === null
+  readonly property bool autoLocationEnabled: autoLocationOn && autoLocationOffered
+  readonly property var effectiveLocation: storedLocation.latitude !== null ? storedLocation
+    : (autoLocationEnabled ? detectedLocation : ({ name: "", latitude: null, longitude: null }))
 
   readonly property real latitude: hasConfiguredCoordinates ? configuredLatitude
     : (effectiveLocation.latitude !== null ? effectiveLocation.latitude : NaN)
@@ -911,10 +923,10 @@ Item {
     ? String(setting("locationName", ""))
     : String(effectiveLocation.name || "")
 
-  readonly property bool autoLocationEnabled: !hasConfiguredCoordinates && storedLocation.latitude === null
   property var locationState: LocationState.initial()
-  property var lookupResult: null
-  property int networkWatchFailures: 0
+  property string lookupOutput: ""
+  // The helper prints one short line; anything past this is not its answer.
+  readonly property int lookupMaxBytes: 4096
 
   function locationEvent(event) {
     locationState = LocationState.transition(locationState, event)
@@ -925,9 +937,12 @@ Item {
       }
     } else locationRefresh.stop()
   }
+
   function finishLocationLookup() {
-    var result = lookupResult
-    var fresh = result && result.fresh === true
+    var result = null
+    try { result = JSON.parse(lookupOutput) } catch (e) {}
+    lookupOutput = ""
+    var fresh = !!result && result.fresh === true
     // Ignore a response from a network that changed during the lookup, or
     // from an attempt superseded by a manually configured location.
     if (locationState.enabled && !locationState.dirty && result && result.location) {
@@ -937,48 +952,40 @@ Item {
     }
     locationEvent(fresh ? "success" : "failure")
   }
+
   Process {
     id: autoLocationProcess
-    command: [root.pluginFile("bin/before-sunset-auto-location")]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        try { root.lookupResult = JSON.parse(text) }
-        catch (e) { root.lookupResult = null }
+    command: ["/usr/bin/python3", "-I", "-S", root.pluginFile("bin/before-sunset-auto-location")]
+    stdout: SplitParser {
+      splitMarker: ""
+      onRead: function(chunk) {
+        root.lookupOutput += chunk
+        if (root.lookupOutput.length > root.lookupMaxBytes) {
+          root.lookupOutput = ""
+          autoLocationProcess.signal(9)
+        }
       }
     }
     onExited: Qt.callLater(root.finishLocationLookup)
   }
-  Process {
-    id: networkWatch
-    command: ["stdbuf", "-oL", "nmcli", "monitor"]
-    running: root.autoLocationEnabled
-    stdout: SplitParser { onRead: function(line) { root.locationEvent("request") } }
-    onExited: {
-      if (root.autoLocationEnabled && root.networkWatchFailures++ < 3) networkWatchRetry.restart()
-    }
-  }
-  Timer {
-    id: networkWatchRetry
-    interval: 30000
-    onTriggered: if (root.autoLocationEnabled && !networkWatch.running) networkWatch.running = true
-  }
+
   Timer {
     id: locationRefresh
     onTriggered: {
       root.locationEvent("start")
       if (root.locationState.phase === "lookup" && !autoLocationProcess.running) {
-        root.lookupResult = null
+        root.lookupOutput = ""
         autoLocationProcess.running = true
       }
     }
   }
-  onAutoLocationEnabledChanged: {
-    locationEvent(autoLocationEnabled ? "enable" : "disable")
-    networkWatchFailures = 0
-    networkWatchRetry.stop()
-    networkWatch.running = autoLocationEnabled
-  }
+
+  // A new network can place the machine somewhere else. Coming back online is
+  // the signal Omarchy's weather panel uses too; there is no periodic poll.
+  readonly property bool online: Networking.connectivity === NetworkConnectivity.Full
+  onOnlineChanged: if (online && autoLocationEnabled) locationEvent("request")
+
+  onAutoLocationEnabledChanged: locationEvent(autoLocationEnabled ? "enable" : "disable")
   onDetectedLocationChanged: Qt.callLater(evaluate)
 
   // ----------------------------------------------------------------- state
@@ -1679,8 +1686,8 @@ Item {
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: root.storedLocation = root.parseLocation(text())
-    onLoadFailed: root.storedLocation = ({ name: "", latitude: null, longitude: null })
+    onLoaded: { root.storedLocation = root.parseLocation(text()); root.storedLocationKnown = true }
+    onLoadFailed: { root.storedLocation = ({ name: "", latitude: null, longitude: null }); root.storedLocationKnown = true }
   }
 
   // Same shape omarchy-weather-location writes: {"name", "latitude", "longitude"}.
@@ -1692,8 +1699,8 @@ Item {
       var data = JSON.parse(String(raw || ""))
       if (!data || typeof data !== "object") return unset
 
-      var lat = data.latitude
-      var lon = data.longitude
+      var lat = parseFloat(data.latitude)
+      var lon = parseFloat(data.longitude)
       var hasCoordinates = LocationState.coordinates(lat, lon)
 
       return {
@@ -1810,14 +1817,14 @@ Item {
     // all night to change, and the schedule is about to be computed from it.
     if (configMode === "auto" && configAutoMode === "sensor") probeSensor()
     probeBrightness()
-    if (autoLocationEnabled) { locationEvent("request"); networkWatchFailures = 0; if (!networkWatch.running) networkWatch.running = true }
+    if (autoLocationEnabled) locationEvent("request")
     evaluate()
     wakeSettle.restart()
   }
 
   // Probed once at startup even when the sensor is not in use, so the panel can
   // offer the option only on machines that actually have one.
-  Component.onCompleted: { loadThemes(); probeSensor(); probeBrightness(); locationEvent(autoLocationEnabled ? "enable" : "disable") }
+  Component.onCompleted: { loadThemes(); probeSensor(); probeBrightness(); if (autoLocationEnabled) locationEvent("enable") }
 
   onSettingsChanged: Qt.callLater(evaluate)
   onStoredLocationChanged: Qt.callLater(evaluate)
