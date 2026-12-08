@@ -925,6 +925,7 @@ Item {
 
   property var locationState: LocationState.initial()
   property string lookupOutput: ""
+  property bool lookupOverflowed: false
   // The helper prints one short line; anything past this is not its answer.
   readonly property int lookupMaxBytes: 4096
 
@@ -939,9 +940,12 @@ Item {
   }
 
   function finishLocationLookup() {
+    lookupDeadline.stop()
+    if (locationState.phase !== "lookup") return
     var result = null
-    try { result = JSON.parse(lookupOutput) } catch (e) {}
+    if (!lookupOverflowed) try { result = JSON.parse(lookupOutput) } catch (e) {}
     lookupOutput = ""
+    lookupOverflowed = false
     var fresh = !!result && result.fresh === true
     // Ignore a response from a network that changed during the lookup, or
     // from an attempt superseded by a manually configured location.
@@ -959,10 +963,12 @@ Item {
     stdout: SplitParser {
       splitMarker: ""
       onRead: function(chunk) {
+        if (root.lookupOverflowed) return
         root.lookupOutput += chunk
         if (root.lookupOutput.length > root.lookupMaxBytes) {
           root.lookupOutput = ""
-          autoLocationProcess.signal(9)
+          root.lookupOverflowed = true
+          autoLocationProcess.signal(15)
         }
       }
     }
@@ -975,9 +981,30 @@ Item {
       root.locationEvent("start")
       if (root.locationState.phase === "lookup" && !autoLocationProcess.running) {
         root.lookupOutput = ""
+        root.lookupOverflowed = false
         autoLocationProcess.running = true
+        lookupDeadline.restart()
       }
     }
+  }
+
+  // curl gives up after four seconds, so a lookup still going at ten is stuck:
+  // stop it, and settle a lookup that never started as a failure, so the
+  // backoff carries on instead of waiting on an exit that will not come.
+  Timer {
+    id: lookupDeadline
+    interval: 10000
+    onTriggered: {
+      if (autoLocationProcess.running) {
+        autoLocationProcess.signal(15)
+        lookupKill.restart()
+      } else root.finishLocationLookup()
+    }
+  }
+  Timer {
+    id: lookupKill
+    interval: 2000
+    onTriggered: if (autoLocationProcess.running) autoLocationProcess.signal(9)
   }
 
   // A new network can place the machine somewhere else. Coming back online is
@@ -1036,8 +1063,12 @@ Item {
 
   // Mirrors the slugging omarchy-theme-set does, so a display name in the
   // config ("Tokyo Night") compares equal to what lands in theme.name.
+  // A slug names a directory under the themes folder and becomes an argument
+  // to Omarchy's commands, so one that could climb out of it or read as an
+  // option is no theme at all.
   function canonical(name) {
-    return String(name || "").replace(/<[^>]+>/g, "").trim().toLowerCase().replace(/\s+/g, "-")
+    var slug = String(name || "").replace(/<[^>]+>/g, "").trim().toLowerCase().replace(/\s+/g, "-")
+    return /^[a-z0-9_][a-z0-9._+-]{0,127}$/.test(slug) && slug.indexOf("..") < 0 ? slug : ""
   }
 
   function themeMode(slug) {

@@ -1,6 +1,6 @@
 # Before Sunset
 
-**Version 0.10.0** · [what changed](CHANGELOG.md)
+**Version 0.10.1** · [what changed](CHANGELOG.md)
 
 Follow the sun: one Omarchy theme through the day, another through the night,
 each with its own wallpaper and its own answer to whether the top bar should be
@@ -176,10 +176,11 @@ been dropped from the config and will still be there. This takes it out of the
 bar layout and the plugins list, wherever it ended up:
 
 ```bash
+tmp=$(mktemp ~/.config/omarchy/.shell.json.XXXXXXXXXX) &&
 jq '(.bar.layout |= map_values(map(select(.id != "priard.before-sunset"))))
     | (.plugins |= map(select(.id != "priard.before-sunset")))' \
-  ~/.config/omarchy/shell.json > /tmp/shell.json &&
-  mv /tmp/shell.json ~/.config/omarchy/shell.json
+  ~/.config/omarchy/shell.json > "$tmp" &&
+  mv -f -- "$tmp" ~/.config/omarchy/shell.json
 ```
 
 One thing genuinely stays changed: the bar's background (`transparent` before Omarchy 4.5) is left wherever
@@ -701,6 +702,7 @@ Service.qml            the schedule, adoption, and remembered state
 BeforeSunsetPanel.qml     bar icon and settings panel
 Sun.js                 sunrise/sunset and the moon's phase, pure functions
 Sky.js                 the sun and the moon in braille and as bar pixel art
+LocationState.js       when to look the location up again, pure functions
 Strings.qml            the panel's and the notifications' strings, via Omarchy 4.5's Translations
 i18n/                  one catalog per language: en.json, pl.json
 bin/before-sunset-apply   switch a theme, restoring its remembered background
@@ -715,6 +717,8 @@ bin/before-sunset-nightlight  read or set the screen colour temperature
 bin/before-sunset-brightness  list the displays that can be dimmed, and dim one
 bin/before-sunset-wake      report each resume from suspend, so the theme can catch up at once
 bin/before-sunset-transparent  set the bar's transparency, from outside the shell
+bin/before-sunset-auto-location  ask geo.omarchy.org where this network is (only with autoLocation on)
+tests/                 the location state machine, sunrise and sunset, the location helper
 ```
 
 ## Requirements and dependencies
@@ -730,11 +734,19 @@ for the resume announcement, and `udevadm` to tell two identical displays
 apart, all part of a base install.
 
 Brightness on Apple's displays goes through `asdcontrol`, which Omarchy ships in
-its base packages along with the `/etc/sudoers.d` rule that lets it run without a
-password. That rule is Omarchy's own file and grants exactly one command —
-`NOPASSWD: /usr/bin/asdcontrol` — which this plugin reads and never installs,
-edits or removes. Every call passes `-n`, so where the rule is absent the
-displays simply do not appear in the list and nothing prompts.
+its base packages along with the `/etc/sudoers.d/50-asdcontrol` rule that lets it
+run without a password. That rule is Omarchy's own file, and this plugin never
+installs, edits or removes it. It denies `asdcontrol` with arbitrary arguments
+and allows exactly three shapes, which are the three this plugin uses: `--detect`
+followed by `hiddev` device paths, a single `hiddev` path to read the level, and
+a `hiddev` path, `--` and a percentage to set it. Every call passes `-n`, so where
+the rule is absent the displays simply do not appear in the list and nothing
+prompts.
+
+Every call to a native tool (`hyprctl`, `pactl`, `udevadm`, `sudo asdcontrol`,
+Omarchy's brightness and audio helpers) runs under `timeout`, with five to
+fifteen seconds before TERM and KILL two seconds after, so a display or sound
+server that stops answering cannot leave a helper running.
 
 It makes no network requests unless you turn on `autoLocation`: sunrise and
 sunset are arithmetic, not an API call. With it on, `curl` asks

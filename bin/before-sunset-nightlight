@@ -15,6 +15,12 @@
 
 set -uo pipefail
 
+# Every native call has a hard deadline, so a wedged device, compositor or
+# sound server cannot hold the shell's Process open: timeout sends TERM, then
+# KILL two seconds later, and the call reads as a failure. The functions stand
+# in for the commands; timeout itself runs the real binary, not the function.
+hyprctl() { /usr/bin/timeout -k 2 5 /usr/bin/hyprctl "$@"; }
+
 wanted=${1:-}
 
 read_temperature() {
@@ -24,7 +30,7 @@ read_temperature() {
 if [[ -z $wanted ]]; then
   temperature=$(read_temperature)
   running=false
-  pgrep -x hyprsunset >/dev/null && running=true
+  pgrep -u "$UID" -x hyprsunset >/dev/null && running=true
 
   if [[ $temperature =~ ^[0-9]+$ ]]; then
     jq -n --argjson running "$running" --argjson temperature "$temperature" '{$running, $temperature}'
@@ -40,7 +46,7 @@ fi
 ((wanted >= 1000)) || wanted=1000
 ((wanted <= 20000)) || wanted=20000
 
-if ! pgrep -x hyprsunset >/dev/null; then
+if ! pgrep -u "$UID" -x hyprsunset >/dev/null; then
   setsid uwsm-app -- hyprsunset >/dev/null 2>&1 &
   sleep 1
 fi
