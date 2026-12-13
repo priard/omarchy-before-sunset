@@ -310,6 +310,37 @@ function bootReady(opts) {
   assert.equal(r.persistMemory, true);
   assert.equal(r.state.memory.day, 'none');
 
+  // Case E: Write fails before touching disk (no transient ever arrives), user picks Clear in plugin,
+  // then manually changes shell background to Glassy: authoritative confirmation sees Glassy on disk,
+  // clears drain, and records Glassy!
+  let rE = bootReady({ theme: 'day', barConfig: { background: 'none' } });
+  rE = stepBar(rE.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rE = stepBar(rE.state, 'writeFinished', { id: rE.writeEffect.id, ok: false, barConfig: { background: 'none' } });
+  rE = stepBar(rE.state, 'writeConfirmed', { confirmId: rE.confirmId, barConfig: { background: 'none' } });
+  rE = stepBar(rE.state, 'userSlot', { slug: 'day', value: 'none' });
+  assert.equal(rE.state.memory.day, 'none');
+  rE = stepBar(rE.state, 'live', { barConfig: { background: 'glassy' } });
+  assert(rE.confirmId > 0);
+  rE = stepBar(rE.state, 'writeConfirmed', { confirmId: rE.confirmId, barConfig: { background: 'glassy' } });
+  assert.equal(rE.persistMemory, true);
+  assert.equal(rE.state.live, 'glassy');
+  assert.equal(rE.state.memory.day, 'glassy');
+
+  // Conversely, when delayed Glassy echo arrives while disk is still Clear, echoOrManual keeps Clear.
+  rE = stepBar(rE.state, 'userSlot', { slug: 'day', value: 'none' });
+  rE = stepBar(rE.state, 'writeFinished', { id: rE.writeEffect.id, ok: true, barConfig: { background: 'none' } });
+  rE = stepBar(rE.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rE = stepBar(rE.state, 'writeFinished', { id: rE.writeEffect.id, ok: false, barConfig: { background: 'none' } });
+  rE = stepBar(rE.state, 'writeConfirmed', { confirmId: rE.confirmId, barConfig: { background: 'none' } });
+  rE = stepBar(rE.state, 'live', { barConfig: { background: 'glassy' } });
+  assert(rE.confirmId > 0);
+  rE = stepBar(rE.state, 'writeConfirmed', { confirmId: rE.confirmId, barConfig: { background: 'none' } });
+  assert.equal(rE.persistMemory, false);
+  assert.equal(rE.state.live, 'none');
+  assert.equal(rE.state.memory.day, 'glassy');
+  rE = stepBar(rE.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(rE.state.memory.day, 'glassy');
+
   // Restore Glassy for remaining checks, then verify unchanged memory/wallpaper do not retry failed Glassy.
   r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
   r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: false, barConfig: { background: 'none' } });
