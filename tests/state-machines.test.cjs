@@ -652,7 +652,7 @@ function bootReady(opts) {
   assert.equal(rT3.persistMemory, true);
   assert.equal(rT3.state.memory.night, 'none');
   assert.equal(rT3.writeEffect, null);
-  rT3 = stepBar(rT3.state, 'writeConfirmed', { confirmId: cT3b, barConfig: { background: 'none' } });
+  rT3 = stepBar(rT3.state, 'writeConfirmed', { confirmId: cT3b, barConfig: { background: 'opaque' } });
   assert.equal(rT3.state.memory.night, 'none');
   assert.equal(rT3.writeEffect, null);
 
