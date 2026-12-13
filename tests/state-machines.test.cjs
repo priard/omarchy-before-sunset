@@ -583,6 +583,50 @@ function bootReady(opts) {
   assert.equal(rS.state.memory.night, 'opaque');
   assert.equal(rS.writeEffect && rS.writeEffect.target, 'opaque');
 
+  // Case T: Night becomes ready with saved Opaque while Day's Glassy write (from Opaque) is in flight,
+  // queuing 'opaque'. When Day's Glassy write fails with stale Opaque, rollback confirmation is preserved
+  // (draining delayed Glassy) and propagates Day's originating themeGen so Clear rollback reconciles Night.
+  let rT = bootReady({
+    theme: 'day',
+    memory: { status: 'ready', data: { night: 'opaque' } },
+    barConfig: { background: 'opaque' }
+  });
+  rT = stepBar(rT.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const wT1 = rT.writeEffect.id;
+  rT = stepBar(rT.state, 'theme', 'night');
+  rT = stepBar(rT.state, 'wallpaper', { gen: rT.state.themeGen, renderable: true, fileId: 'night-bg', switching: false });
+  rT = stepBar(rT.state, 'writeFinished', { id: wT1, ok: false, barConfig: { background: 'opaque' } });
+  const cT1 = rT.confirmId;
+  assert(cT1 > 0);
+  rT = stepBar(rT.state, 'live', { barConfig: { background: 'glassy' } });
+  assert.equal(rT.state.memory.night, 'opaque');
+  assert.equal(rT.persistMemory, false);
+  rT = stepBar(rT.state, 'writeConfirmed', { confirmId: cT1, barConfig: { background: 'none' } });
+  const cT2 = rT.confirmId;
+  assert(cT2 > cT1);
+  rT = stepBar(rT.state, 'writeConfirmed', { confirmId: cT2, barConfig: { background: 'none' } });
+  assert.equal(rT.state.memory.night, 'opaque');
+  assert.equal(rT.writeEffect && rT.writeEffect.target, 'opaque');
+
+  // Case U: Night wants Glassy (matching in-flight Day Glassy, so queued === null) after transient
+  // Glassy -> Clear notifications were already seen. Day's write failure must neither set failedTarget
+  // nor skip early failure reconciliation for Night.
+  let rU = bootReady({
+    theme: 'day',
+    memory: { status: 'ready', data: { night: 'glassy' } },
+    barConfig: { background: 'none' }
+  });
+  rU = stepBar(rU.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const wU1 = rU.writeEffect.id;
+  rU = stepBar(rU.state, 'live', { barConfig: { background: 'glassy' } });
+  rU = stepBar(rU.state, 'live', { barConfig: { background: 'none' } });
+  rU = stepBar(rU.state, 'theme', 'night');
+  rU = stepBar(rU.state, 'wallpaper', { gen: rU.state.themeGen, renderable: true, fileId: 'night-bg', switching: false });
+  rU = stepBar(rU.state, 'writeFinished', { id: wU1, ok: false, barConfig: { background: 'none' } });
+  assert.equal(rU.confirmId, 0);
+  assert.equal(rU.state.memory.night, 'glassy');
+  assert.equal(rU.writeEffect && rU.writeEffect.target, 'glassy');
+
   // parseShellBarConfig rejects empty strings, invalid JSON, arrays, non-object bar blocks, and malformed nested fields.
   for (const badText of [
     '',

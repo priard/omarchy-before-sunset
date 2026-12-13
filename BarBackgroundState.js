@@ -519,12 +519,16 @@ function transition(old, event, payload) {
       if (finished.themeGen === s.themeGen) {
         s.write.failedTarget = finished.target
       }
-      if (hadQueued) {
-        s.live = finDecoded.known ? finDecoded.live : finished.prevLive
-        s.write.drain = null
-        return reconcile(s, false)
-      }
       s.live = finDecoded.known ? finDecoded.live : finished.prevLive
+      var persistAfterFail = false
+      if (hadQueued) {
+        var queuedRes = reconcile(s, false)
+        if (queuedRes.writeEffect !== null) {
+          return queuedRes
+        }
+        s = queuedRes.state
+        persistAfterFail = queuedRes.persistMemory
+      }
       // Even when snapshot equals prevLive, omarchy-bar may have committed and rolled
       // back before QML delivered the transient [target, prevLive] notifications.
       var transientUnseen = finished.target !== finished.prevLive
@@ -532,11 +536,15 @@ function transition(old, event, payload) {
       if (s.live !== finished.prevLive || s.qmlLive !== finished.prevLive || transientUnseen) {
         var cidFail = startConfirm(s, "rollback", finished.prevLive, finished.themeGen)
         armDrain(s, finished.prevLive, ignoreSet.concat([finished.target]), "rollback", transientUnseen ? finished.target : null)
-        return result(s, null, false, { confirmId: cidFail })
+        return result(s, null, persistAfterFail, { confirmId: cidFail })
       }
       clearConfirm(s)
       s.write.drain = null
-      return finished.themeGen !== s.themeGen ? reconcile(s, false) : result(s, null, false)
+      if (finished.themeGen !== s.themeGen) {
+        var staleRes = reconcile(s, false)
+        return result(staleRes.state, staleRes.writeEffect, staleRes.persistMemory || persistAfterFail, { confirmId: staleRes.confirmId })
+      }
+      return result(s, null, persistAfterFail)
     }
 
     // Command exited 0, so disk holds finished.target even if QML snapshot lags.
