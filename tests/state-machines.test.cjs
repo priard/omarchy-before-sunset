@@ -218,6 +218,12 @@ function bootReady(opts) {
   assert.equal(r.persistMemory, false);
   assert.equal(r.state.memory.night, undefined);
 
+  // Probe whose observed theme on disk disagrees with currentTheme must be rejected and retried.
+  r = stepBar(r.state, 'wallpaper', { gen: r.state.themeGen, renderable: false, fileId: 'day-heic', theme: 'day', switching: false });
+  assert.equal(r.wallpaperAccepted, false);
+  assert.equal(r.retryWallpaperProbe, true);
+  assert.equal(r.state.memory.night, undefined);
+
   // Night's actual renderable wallpaper arrives after switch lock releases: accepted with no opaque record.
   r = stepBar(r.state, 'wallpaper', { gen: r.state.themeGen, renderable: true, fileId: 'night-png', switching: false });
   assert.equal(r.wallpaperAccepted, true);
@@ -240,10 +246,25 @@ function bootReady(opts) {
 // without erasing Glassy or retrying on sync/duplicate reloads, and queued targets still run on failure.
 {
   let r = bootReady({ theme: 'day', barConfig: { background: 'none' } });
+  // Case A: Failed write exits while QML still reports Clear (never saw Glassy yet);
+  // delayed [Glassy, Clear] notifications must be drained without erasing Glassy.
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const failEarlyId = r.writeEffect.id;
+  r = stepBar(r.state, 'writeFinished', { id: failEarlyId, ok: false, barConfig: { background: 'none' } });
+  const earlyConfirmId = r.confirmId;
+  assert(earlyConfirmId > 0);
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: earlyConfirmId, barConfig: { background: 'none' } });
+  r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.state.memory.day, 'glassy');
+  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.state.memory.day, 'glassy');
+
+  // Case B: Command commits glassy briefly, fails, and exits while FileView still shows Glassy.
   r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
   const failId = r.writeEffect.id;
 
-  // Command commits glassy briefly, fails, and exits while FileView still shows Glassy.
   r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
   r = stepBar(r.state, 'writeFinished', { id: failId, ok: false, barConfig: { background: 'glassy' } });
   const failConfirmId = r.confirmId;
@@ -251,17 +272,16 @@ function bootReady(opts) {
   assert.equal(r.writeEffect, null);
   assert.equal(r.state.memory.day, 'glassy');
 
-  // Authoritative read confirms Clear rollback on disk; sync must not retry Glassy.
-  r = stepBar(r.state, 'writeConfirmed', { confirmId: failConfirmId, barConfig: { background: 'none' } });
+  // Authoritative read finds Opaque on disk (different from prevLive Clear): rollback branch updates
+  // drain expectation to Opaque, suppresses retry on sync, ignores delayed Glassy, and drains Opaque.
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: failConfirmId, barConfig: { background: 'opaque' } });
   assert.equal(r.writeEffect, null);
   r = stepBar(r.state, 'sync');
   assert.equal(r.writeEffect, null);
-
-  // Delayed QML notifications (Glassy then Clear) arriving AFTER writeConfirmed must NOT erase Glassy!
   r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
   assert.equal(r.persistMemory, false);
   assert.equal(r.state.memory.day, 'glassy');
-  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
+  r = stepBar(r.state, 'live', { barConfig: { background: 'opaque' } });
   assert.equal(r.persistMemory, false);
   assert.equal(r.state.memory.day, 'glassy');
 
@@ -272,6 +292,7 @@ function bootReady(opts) {
   assert.equal(r.writeEffect, null);
 
   // Once drained, a subsequent manual choice of Opaque is recorded normally.
+  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
   r = stepBar(r.state, 'live', { barConfig: { background: 'opaque' } });
   assert.equal(r.persistMemory, true);
   assert.equal(r.state.memory.day, 'opaque');
@@ -349,6 +370,18 @@ function bootReady(opts) {
   r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: true, barConfig: { transparent: false } });
   r = stepBar(r.state, 'capability', 'modern');
   assert.equal(r.writeEffect.target, 'glassy');
+
+  // Late legacy capability probe re-decodes conflicting raw config so transparent: true wins over
+  // leftover background: 'glassy' (Clear, not Opaque).
+  let rConf = stepBar(bar.initial(), 'memory', { status: 'ready', data: {} });
+  rConf = stepBar(rConf.state, 'theme', 'day');
+  rConf = stepBar(rConf.state, 'wallpaper', { gen: rConf.state.themeGen, renderable: true, fileId: 'day-bg', switching: false });
+  rConf = stepBar(rConf.state, 'live', { barConfig: { background: 'glassy', transparent: true } });
+  assert.equal(rConf.state.live, 'glassy');
+  rConf = stepBar(rConf.state, 'capability', { value: 'legacy', probed: true });
+  assert.equal(rConf.state.live, 'none');
+  rConf = stepBar(rConf.state, 'userSlot', { slug: 'day', value: 'none' });
+  assert.equal(rConf.writeEffect, null);
 }
 
 // 9. Duplicate suppression, no retry on stale apply snapshot + unchanged wallpaper, and writeConfirmed
@@ -383,6 +416,8 @@ function bootReady(opts) {
   // and once QML catches up to Glassy a subsequent manual Clear is recorded!
   r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
   const w2 = r.writeEffect;
+  assert(w2 !== null);
+  assert.equal(w2.target, 'glassy');
   r = stepBar(r.state, 'writeFinished', { id: w2.id, ok: true, barConfig: { background: 'none' } });
   const c2 = r.confirmId;
   r = stepBar(r.state, 'writeConfirmed', { confirmId: c2, barConfig: { background: 'glassy' } });

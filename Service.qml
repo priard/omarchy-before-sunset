@@ -1512,6 +1512,7 @@ Item {
           gen: root.backgroundProbeGen,
           renderable: state.renderable === true,
           fileId: String(state.fileId || state.file || ""),
+          theme: String(state.theme || ""),
           switching: false
         })
         root.commitBarResult(res)
@@ -1526,13 +1527,26 @@ Item {
 
   property var barState: BarBackgroundState.initial()
   property int inFlightWriteId: 0
-  property int activeConfirmId: 0
+  property int loadingConfirmId: 0
+  property int queuedConfirmId: 0
+  property bool confirmReadRunning: false
 
   readonly property var rawBarConfig: shellConfig && shellConfig.bar ? shellConfig.bar : null
   readonly property bool shellSupportsBarBackground: barState.capability === "modern"
   readonly property string barBackground: barState.live
   readonly property bool barTransparent: barBackground === "none"
   readonly property bool barStateKnown: barState.barKnown
+
+  function startConfirmRead(cid) {
+    if (confirmReadRunning) {
+      queuedConfirmId = cid
+      return
+    }
+    loadingConfirmId = cid
+    queuedConfirmId = 0
+    confirmReadRunning = true
+    shellJsonRead.reload()
+  }
 
   function commitBarResult(res) {
     barState = res.state
@@ -1542,10 +1556,7 @@ Item {
       memorySavePending = false
       saveMemoryAs(backgroundMemory, barState.memory)
     }
-    if (res.confirmId > 0) {
-      activeConfirmId = res.confirmId
-      shellJsonRead.reload()
-    }
+    if (res.confirmId > 0) startConfirmRead(res.confirmId)
     if (res.writeEffect !== null) executeBarWrite(res.writeEffect)
   }
 
@@ -1613,7 +1624,15 @@ Item {
     preload: false
     printErrors: false
     onLoaded: {
-      var cid = root.activeConfirmId
+      var cid = root.loadingConfirmId
+      root.loadingConfirmId = 0
+      root.confirmReadRunning = false
+      if (root.queuedConfirmId > 0) {
+        var nextCid = root.queuedConfirmId
+        root.queuedConfirmId = 0
+        root.startConfirmRead(nextCid)
+        return
+      }
       if (cid <= 0) return
       var data
       try {
@@ -1626,6 +1645,15 @@ Item {
         confirmId: cid,
         barConfig: data.bar && typeof data.bar === "object" ? data.bar : ({})
       }))
+    }
+    onLoadFailed: {
+      root.loadingConfirmId = 0
+      root.confirmReadRunning = false
+      if (root.queuedConfirmId > 0) {
+        var nextCid = root.queuedConfirmId
+        root.queuedConfirmId = 0
+        root.startConfirmRead(nextCid)
+      }
     }
   }
 
