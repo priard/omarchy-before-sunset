@@ -160,6 +160,7 @@ function cloneState(old) {
         ? {
             expected: old.write.drain.expected,
             ignore: old.write.drain.ignore.slice(),
+            awaitingTransient: old.write.drain.awaitingTransient || null,
             kind: old.write.drain.kind
           }
         : null,
@@ -261,18 +262,23 @@ function maybeInferCapability(s, decoded) {
   }
 }
 
-function armDrain(s, expected, ignoreList, kind, forceWhenMatched) {
+function armDrain(s, expected, ignoreList, kind, awaitingTransient) {
   var filtered = []
   for (var i = 0; i < ignoreList.length; i++) {
     if (ignoreList[i] && ignoreList[i] !== expected && filtered.indexOf(ignoreList[i]) < 0) {
       filtered.push(ignoreList[i])
     }
   }
-  if (s.qmlLive === expected && (!forceWhenMatched || filtered.length === 0)) {
+  if (s.qmlLive === expected && !awaitingTransient) {
     s.write.drain = null
     return
   }
-  s.write.drain = { expected: expected, ignore: filtered, kind: kind }
+  s.write.drain = {
+    expected: expected,
+    ignore: filtered,
+    awaitingTransient: awaitingTransient || null,
+    kind: kind
+  }
 }
 
 function transition(old, event, payload) {
@@ -394,14 +400,18 @@ function transition(old, event, payload) {
     }
 
     if (s.write.drain !== null) {
-      var inIgnore = s.write.drain.ignore.indexOf(decoded.live) >= 0
-      if (inIgnore) {
-        // Consume transient intermediate echo; keep waiting for expected rollback/apply target.
-        var idx = s.write.drain.ignore.indexOf(decoded.live)
-        s.write.drain.ignore.splice(idx, 1)
+      if (s.write.drain.awaitingTransient && decoded.live === s.write.drain.awaitingTransient) {
+        s.write.drain.awaitingTransient = null
+        return result(s, null, false)
+      }
+      if (s.write.drain.ignore.indexOf(decoded.live) >= 0) {
         return result(s, null, false)
       }
       if (decoded.live === s.write.drain.expected) {
+        if (s.write.drain.awaitingTransient) {
+          // Pre-transient duplicate snapshot; wait for the buffered transient + rollback.
+          return result(s, null, false)
+        }
         s.write.drain = null
         s.write.pendingConfirmId = 0
         s.write.confirmKind = null
@@ -469,7 +479,7 @@ function transition(old, event, payload) {
         s.write.pendingConfirmId = cidFail
         s.write.confirmKind = "rollback"
         s.write.confirmExpected = finished.prevLive
-        armDrain(s, finished.prevLive, ignoreSet.concat([finished.target]), "rollback", transientUnseen)
+        armDrain(s, finished.prevLive, ignoreSet.concat([finished.target]), "rollback", transientUnseen ? finished.target : null)
         return result(s, null, false, { confirmId: cidFail })
       }
       s.write.pendingConfirmId = 0
@@ -496,7 +506,7 @@ function transition(old, event, payload) {
       s.write.pendingConfirmId = cidApply
       s.write.confirmKind = "apply"
       s.write.confirmExpected = finished.target
-      armDrain(s, finished.target, ignoreSet, "apply", false)
+      armDrain(s, finished.target, ignoreSet, "apply", null)
       return result(s, null, false, { confirmId: cidApply })
     }
 
@@ -533,7 +543,7 @@ function transition(old, event, payload) {
       if (s.write.drain !== null) {
         var idx = s.write.drain.ignore.indexOf(s.live)
         if (idx >= 0) s.write.drain.ignore.splice(idx, 1)
-        if (s.qmlLive === s.live && s.write.drain.ignore.length === 0) {
+        if (s.qmlLive === s.live && !s.write.drain.awaitingTransient) {
           s.write.drain = null
         } else {
           s.write.drain.expected = s.live

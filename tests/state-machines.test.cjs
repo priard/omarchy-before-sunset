@@ -246,14 +246,17 @@ function bootReady(opts) {
 // without erasing Glassy or retrying on sync/duplicate reloads, and queued targets still run on failure.
 {
   let r = bootReady({ theme: 'day', barConfig: { background: 'none' } });
-  // Case A: Failed write exits while QML still reports Clear (never saw Glassy yet);
-  // delayed [Glassy, Clear] notifications must be drained without erasing Glassy.
+  // Case A: Failed write exits while QML still reports Clear; duplicate Clear -> Glassy -> Clear
+  // notifications after confirmation must be drained without erasing Glassy.
   r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
   const failEarlyId = r.writeEffect.id;
   r = stepBar(r.state, 'writeFinished', { id: failEarlyId, ok: false, barConfig: { background: 'none' } });
   const earlyConfirmId = r.confirmId;
   assert(earlyConfirmId > 0);
   r = stepBar(r.state, 'writeConfirmed', { confirmId: earlyConfirmId, barConfig: { background: 'none' } });
+  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.state.memory.day, 'glassy');
   r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
   assert.equal(r.persistMemory, false);
   assert.equal(r.state.memory.day, 'glassy');
@@ -261,38 +264,64 @@ function bootReady(opts) {
   assert.equal(r.persistMemory, false);
   assert.equal(r.state.memory.day, 'glassy');
 
-  // Case B: Command commits glassy briefly, fails, and exits while FileView still shows Glassy.
+  // Case B: Command commits glassy briefly, fails, and exits while FileView still shows Glassy;
+  // duplicate Glassy -> Glassy -> Clear notifications after confirmation must preserve Glassy.
   r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
   const failId = r.writeEffect.id;
-
   r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
   r = stepBar(r.state, 'writeFinished', { id: failId, ok: false, barConfig: { background: 'glassy' } });
   const failConfirmId = r.confirmId;
   assert(failConfirmId > 0);
-  assert.equal(r.writeEffect, null);
-  assert.equal(r.state.memory.day, 'glassy');
-
-  // Authoritative read finds Opaque on disk (different from prevLive Clear): rollback branch updates
-  // drain expectation to Opaque, suppresses retry on sync, ignores delayed Glassy, and drains Opaque.
-  r = stepBar(r.state, 'writeConfirmed', { confirmId: failConfirmId, barConfig: { background: 'opaque' } });
-  assert.equal(r.writeEffect, null);
-  r = stepBar(r.state, 'sync');
-  assert.equal(r.writeEffect, null);
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: failConfirmId, barConfig: { background: 'none' } });
   r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
   assert.equal(r.persistMemory, false);
   assert.equal(r.state.memory.day, 'glassy');
-  r = stepBar(r.state, 'live', { barConfig: { background: 'opaque' } });
+  r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.state.memory.day, 'glassy');
+  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
   assert.equal(r.persistMemory, false);
   assert.equal(r.state.memory.day, 'glassy');
 
-  // Identical memory reload or unchanged wallpaper probe must not re-trigger failed Glassy.
+  // Case C: Authoritative read finds Opaque on disk (different from prevLive Clear): rollback branch
+  // retargets drain expectation to Opaque so Clear is no longer swallowed as the rollback echo.
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const failRetargetId = r.writeEffect.id;
+  r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
+  r = stepBar(r.state, 'writeFinished', { id: failRetargetId, ok: false, barConfig: { background: 'glassy' } });
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: r.confirmId, barConfig: { background: 'opaque' } });
+  assert.equal(r.writeEffect, null);
+  r = stepBar(r.state, 'sync');
+  assert.equal(r.writeEffect, null);
+  // A subsequent manual Clear arrives before Opaque: because drain was retargeted to Opaque,
+  // Clear is NOT swallowed as a rollback echo and is recorded as a deliberate change.
+  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(r.persistMemory, true);
+  assert.equal(r.state.memory.day, 'none');
+
+  // Case D: Authoritative read finds Glassy stayed on disk (did not roll back) while QML already
+  // shows Glassy: rollback branch clears drain so a manual Clear immediately records.
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const failStayId = r.writeEffect.id;
+  r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
+  r = stepBar(r.state, 'writeFinished', { id: failStayId, ok: false, barConfig: { background: 'glassy' } });
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: r.confirmId, barConfig: { background: 'glassy' } });
+  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(r.persistMemory, true);
+  assert.equal(r.state.memory.day, 'none');
+
+  // Restore Glassy for remaining checks, then verify unchanged memory/wallpaper do not retry failed Glassy.
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: false, barConfig: { background: 'none' } });
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: r.confirmId, barConfig: { background: 'none' } });
+  r = stepBar(r.state, 'live', { barConfig: { background: 'glassy' } });
+  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
   r = stepBar(r.state, 'memory', { status: 'ready', data: { day: 'glassy' } });
   assert.equal(r.writeEffect, null);
   r = stepBar(r.state, 'wallpaper', { gen: r.state.themeGen, renderable: true, fileId: 'day-bg', switching: false });
   assert.equal(r.writeEffect, null);
 
   // Once drained, a subsequent manual choice of Opaque is recorded normally.
-  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
   r = stepBar(r.state, 'live', { barConfig: { background: 'opaque' } });
   assert.equal(r.persistMemory, true);
   assert.equal(r.state.memory.day, 'opaque');
