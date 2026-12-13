@@ -19,23 +19,29 @@ function normalizeMemory(raw) {
   return out
 }
 
+function clampForCapability(value, capability) {
+  var v = normalize(value) || "opaque"
+  if (capability === "legacy" && v === "glassy") return "opaque"
+  return v
+}
+
 function decodeBarConfig(barConfig, capability) {
   if (!barConfig || typeof barConfig !== "object") {
     return { known: false, live: "opaque", hasBackgroundKey: false }
   }
   var bg = normalize(barConfig.background)
   var hasTransparent = barConfig.transparent !== undefined
-  var live
+  var rawLive
   if (capability === "legacy" && hasTransparent) {
-    live = barConfig.transparent === false ? "opaque" : "none"
+    rawLive = barConfig.transparent === false ? "opaque" : "none"
   } else if (bg !== null) {
-    live = bg
+    rawLive = bg
   } else {
-    live = barConfig.transparent === false ? "opaque" : "none"
+    rawLive = barConfig.transparent === false ? "opaque" : "none"
   }
   return {
     known: true,
-    live: live,
+    live: clampForCapability(rawLive, capability),
     hasBackgroundKey: barConfig.background !== undefined
   }
 }
@@ -58,12 +64,6 @@ function cliArgsForTarget(target, supportsBackground) {
   return [supportsBackground ? v : (v === "none" ? "true" : "false")]
 }
 
-function clampForCapability(value, capability) {
-  var v = normalize(value) || "opaque"
-  if (capability === "legacy" && v === "glassy") return "opaque"
-  return v
-}
-
 function remembered(memory, slug) {
   if (!memory || !slug) return null
   return normalize(memory[slug])
@@ -80,16 +80,23 @@ function sameMemory(a, b) {
   return true
 }
 
+function addUnique(list, item) {
+  if (!item) return list
+  if (list.indexOf(item) >= 0) return list
+  return list.concat([item])
+}
+
 function initial() {
   return {
     theme: "",
     themeGen: 0,
     live: "opaque",
+    qmlLive: "opaque",
     barKnown: false,
     baselineKnown: false,
     capability: "unknown",
     capabilitySource: "none",
-    wallpaper: { ready: false, renderable: true, gen: 0, fileId: "", prevFileId: "" },
+    wallpaper: { ready: false, renderable: true, gen: 0, fileId: "" },
     memoryState: "loading",
     memory: ({}),
     dirtyMemory: ({}),
@@ -97,7 +104,10 @@ function initial() {
       nextId: 1,
       inFlight: null,
       queued: null,
-      settlingTarget: null,
+      pendingConfirmId: 0,
+      confirmKind: null,
+      confirmExpected: null,
+      drain: null,
       failedTarget: null
     }
   }
@@ -108,6 +118,7 @@ function cloneState(old) {
     theme: old.theme,
     themeGen: old.themeGen,
     live: old.live,
+    qmlLive: old.qmlLive,
     barKnown: old.barKnown,
     baselineKnown: old.baselineKnown,
     capability: old.capability,
@@ -116,17 +127,32 @@ function cloneState(old) {
       ready: old.wallpaper.ready,
       renderable: old.wallpaper.renderable,
       gen: old.wallpaper.gen,
-      fileId: old.wallpaper.fileId,
-      prevFileId: old.wallpaper.prevFileId
+      fileId: old.wallpaper.fileId
     },
     memoryState: old.memoryState,
     memory: Object.assign({}, old.memory),
     dirtyMemory: Object.assign({}, old.dirtyMemory),
     write: {
       nextId: old.write.nextId,
-      inFlight: old.write.inFlight ? Object.assign({}, old.write.inFlight) : null,
+      inFlight: old.write.inFlight
+        ? {
+            id: old.write.inFlight.id,
+            target: old.write.inFlight.target,
+            prevLive: old.write.inFlight.prevLive,
+            saw: old.write.inFlight.saw.slice()
+          }
+        : null,
       queued: old.write.queued,
-      settlingTarget: old.write.settlingTarget ? Object.assign({}, old.write.settlingTarget) : null,
+      pendingConfirmId: old.write.pendingConfirmId,
+      confirmKind: old.write.confirmKind,
+      confirmExpected: old.write.confirmExpected,
+      drain: old.write.drain
+        ? {
+            expected: old.write.drain.expected,
+            ignore: old.write.drain.ignore.slice(),
+            kind: old.write.drain.kind
+          }
+        : null,
       failedTarget: old.write.failedTarget
     }
   }
@@ -150,15 +176,14 @@ function effectiveTarget(s) {
 }
 
 function result(s, writeEffect, persistMemory, extras) {
-  var out = {
+  return {
     state: s,
     writeEffect: writeEffect || null,
     persistMemory: persistMemory === true,
-    verifyAuthoritative: !!(extras && extras.verifyAuthoritative),
+    confirmId: extras && extras.confirmId ? extras.confirmId : 0,
     wallpaperAccepted: !!(extras && extras.wallpaperAccepted),
-    scheduleWallpaperSettle: !!(extras && extras.scheduleWallpaperSettle)
+    retryWallpaperProbe: !!(extras && extras.retryWallpaperProbe)
   }
-  return out
 }
 
 function reconcile(old, memoryChanged, extras) {
@@ -197,28 +222,45 @@ function reconcile(old, memoryChanged, extras) {
   }
 
   var id = s.write.nextId++
-  s.write.inFlight = { id: id, target: want, prevLive: s.live }
+  s.write.inFlight = { id: id, target: want, prevLive: s.live, saw: [s.qmlLive] }
   s.write.queued = null
-  s.write.settlingTarget = null
+  s.write.pendingConfirmId = 0
+  s.write.confirmKind = null
+  s.write.confirmExpected = null
+  s.write.drain = null
   s.write.failedTarget = null
   return result(s, { id: id, target: want }, persist, extras)
 }
 
-function applyDecodedLive(s, payload) {
-  var decoded = payload && payload.barConfig !== undefined
-    ? decodeBarConfig(payload.barConfig, s.capability)
-    : decodeBarConfig(payload && payload.barKnown ? {
-        background: payload.hasBackgroundKey ? payload.live : undefined,
-        transparent: payload.hasBackgroundKey ? undefined : (payload.live === "none")
-      } : null, s.capability)
+function decodePayload(payload, capability) {
+  if (payload && payload.barConfig !== undefined) {
+    return decodeBarConfig(payload.barConfig, capability)
+  }
+  return decodeBarConfig(payload && payload.barKnown ? {
+    background: payload.hasBackgroundKey ? payload.live : undefined,
+    transparent: payload.hasBackgroundKey ? undefined : (payload.live === "none")
+  } : null, capability)
+}
 
-  s.live = decoded.live
-  s.barKnown = decoded.known
+function maybeInferCapability(s, decoded) {
   if (decoded.hasBackgroundKey && s.capabilitySource === "none") {
     s.capability = "modern"
     s.capabilitySource = "inferred"
   }
-  return decoded
+}
+
+function armDrainIfNeeded(s, expected, ignoreList, kind) {
+  if (s.qmlLive === expected) {
+    s.write.drain = null
+    return
+  }
+  var filtered = []
+  for (var i = 0; i < ignoreList.length; i++) {
+    if (ignoreList[i] && ignoreList[i] !== expected && filtered.indexOf(ignoreList[i]) < 0) {
+      filtered.push(ignoreList[i])
+    }
+  }
+  s.write.drain = { expected: expected, ignore: filtered, kind: kind }
 }
 
 function transition(old, event, payload) {
@@ -227,16 +269,9 @@ function transition(old, event, payload) {
   if (event === "theme") {
     var nextTheme = payload ? String(payload) : ""
     if (nextTheme !== s.theme) {
-      var prevFileId = s.wallpaper.fileId
       s.theme = nextTheme
       s.themeGen++
-      s.wallpaper = {
-        ready: false,
-        renderable: true,
-        gen: s.themeGen,
-        fileId: "",
-        prevFileId: prevFileId
-      }
+      s.wallpaper = { ready: false, renderable: true, gen: s.themeGen, fileId: "" }
       s.write.failedTarget = null
     }
     return reconcile(s, false)
@@ -248,33 +283,38 @@ function transition(old, event, payload) {
     if (gen !== s.themeGen) {
       return result(s, null, false)
     }
-    var fileId = hasObj && payload.fileId !== undefined ? String(payload.fileId) : ""
-    var settled = hasObj && payload.settled === true
-    if (s.wallpaper.prevFileId !== "" && fileId !== "" && fileId === s.wallpaper.prevFileId && !settled) {
-      // Symlink still points to the previous theme's wallpaper; wait for the
-      // theme switcher to finish updating current/background before accepting.
-      return result(s, null, false, { scheduleWallpaperSettle: true })
+    if (hasObj && payload.switching === true) {
+      return result(s, null, false, { retryWallpaperProbe: true })
     }
 
+    var fileId = hasObj && payload.fileId !== undefined ? String(payload.fileId) : ""
     var renderable = hasObj ? payload.renderable === true : payload === true
     var renderableChanged = !s.wallpaper.ready || s.wallpaper.renderable !== renderable
     s.wallpaper = {
       ready: true,
       renderable: renderable,
       gen: s.themeGen,
-      fileId: fileId,
-      prevFileId: ""
+      fileId: fileId
     }
     if (renderableChanged) s.write.failedTarget = null
     return reconcile(s, false, { wallpaperAccepted: true })
   }
 
   if (event === "capability") {
-    if (payload === "modern" || payload === "legacy") {
-      var capChanged = s.capability !== payload
-      s.capability = payload
-      s.capabilitySource = "probed"
-      if (capChanged) s.write.failedTarget = null
+    var capVal = payload && typeof payload === "object" ? payload.value : payload
+    var capProbed = !(payload && typeof payload === "object" && payload.probed === false)
+    if (capVal === "modern" || capVal === "legacy") {
+      if (!capProbed && s.capabilitySource !== "none") {
+        return reconcile(s, false)
+      }
+      var capChanged = s.capability !== capVal
+      s.capability = capVal
+      s.capabilitySource = capProbed ? "probed" : "inferred"
+      if (capChanged) {
+        s.live = clampForCapability(s.live, capVal)
+        s.qmlLive = clampForCapability(s.qmlLive, capVal)
+        s.write.failedTarget = null
+      }
     }
     return reconcile(s, false)
   }
@@ -305,9 +345,6 @@ function transition(old, event, payload) {
     }
     var changed = recordPreference(s, slug, val)
     s.write.failedTarget = null
-    if (s.write.settlingTarget && s.write.settlingTarget.kind === "apply") {
-      s.write.settlingTarget = null
-    }
     if (slug === s.theme) {
       return reconcile(s, changed)
     }
@@ -315,34 +352,43 @@ function transition(old, event, payload) {
   }
 
   if (event === "live") {
-    var prevLive = s.live
-    var decoded = applyDecodedLive(s, payload)
+    var decoded = decodePayload(payload, s.capability)
+    maybeInferCapability(s, decoded)
+    s.barKnown = decoded.known
 
     if (!decoded.known) {
       s.baselineKnown = false
       return result(s, null, false)
     }
 
+    s.qmlLive = decoded.live
+
     if (s.write.inFlight !== null) {
+      s.write.inFlight.saw = addUnique(s.write.inFlight.saw, decoded.live)
       return result(s, null, false)
     }
 
-    if (s.write.settlingTarget !== null) {
-      var expected = s.write.settlingTarget.target
-      var kind = s.write.settlingTarget.kind
-      if (s.live === expected) {
-        s.write.settlingTarget = null
+    if (s.write.drain !== null) {
+      if (decoded.live === s.write.drain.expected) {
+        s.write.drain = null
+        s.write.pendingConfirmId = 0
+        s.write.confirmKind = null
+        s.write.confirmExpected = null
+        s.live = decoded.live
         return reconcile(s, false)
       }
-      if (kind === "rollback" || (kind === "apply" && s.live === s.write.settlingTarget.prevLive)) {
-        // Delayed or stale notifications matching pre-settlement state are ignored
-        // until expected state or authoritative confirmation arrives.
+      if (s.write.drain.ignore.indexOf(decoded.live) >= 0) {
         return result(s, null, false)
       }
-      // For an unconfirmed apply, a new distinct external value clears apply
-      // settlement and falls through to record the external choice.
-      s.write.settlingTarget = null
+      // A distinct value that could not come from the previous write is a new manual change.
+      s.write.drain = null
+      s.write.pendingConfirmId = 0
+      s.write.confirmKind = null
+      s.write.confirmExpected = null
     }
+
+    var prevLive = s.live
+    s.live = decoded.live
 
     if (!s.baselineKnown) {
       s.baselineKnown = true
@@ -366,71 +412,116 @@ function transition(old, event, payload) {
 
     var finished = s.write.inFlight
     s.write.inFlight = null
-    applyDecodedLive(s, p)
+    var finDecoded = decodePayload(p, s.capability)
+    maybeInferCapability(s, finDecoded)
+    s.barKnown = finDecoded.known
+    if (finDecoded.known) s.qmlLive = finDecoded.live
+
+    var ignoreSet = [finished.prevLive].concat(finished.saw)
 
     if (!p.ok) {
       var hadQueued = s.write.queued !== null
       s.write.queued = null
       s.write.failedTarget = finished.target
       if (hadQueued) {
-        s.write.settlingTarget = null
+        s.live = finDecoded.known ? finDecoded.live : finished.prevLive
+        s.write.drain = null
         return reconcile(s, false)
       }
-      if (s.live !== finished.prevLive) {
-        s.write.settlingTarget = { target: finished.prevLive, kind: "rollback" }
-        return result(s, null, false, { verifyAuthoritative: true })
+      // Update authoritative live if snapshot already matches rollback, but keep drain
+      // armed if QML still shows intermediate values or has not caught up.
+      s.live = finDecoded.known ? finDecoded.live : finished.prevLive
+      if (s.live !== finished.prevLive || s.qmlLive !== finished.prevLive) {
+        var cidFail = s.write.nextId++
+        s.write.pendingConfirmId = cidFail
+        s.write.confirmKind = "rollback"
+        s.write.confirmExpected = finished.prevLive
+        armDrainIfNeeded(s, finished.prevLive, ignoreSet.concat([finished.target]), "rollback")
+        return result(s, null, false, { confirmId: cidFail })
       }
-      s.write.settlingTarget = null
+      s.write.pendingConfirmId = 0
+      s.write.confirmKind = null
+      s.write.confirmExpected = null
+      s.write.drain = null
       return result(s, null, false)
     }
 
-    // Command succeeded on disk even if QML's cached snapshot has not caught up.
-    var snapshotStale = s.live !== finished.target
+    // Command exited 0, so disk holds finished.target even if QML snapshot lags.
     s.live = finished.target
 
     if (s.write.queued !== null) {
       s.write.queued = null
-      s.write.settlingTarget = null
+      s.write.pendingConfirmId = 0
+      s.write.confirmKind = null
+      s.write.confirmExpected = null
+      s.write.drain = null
       return reconcile(s, false)
     }
 
-    if (snapshotStale) {
-      s.write.settlingTarget = { target: finished.target, prevLive: finished.prevLive, kind: "apply" }
-      return result(s, null, false, { verifyAuthoritative: true })
+    if (!finDecoded.known || finDecoded.live !== finished.target) {
+      var cidApply = s.write.nextId++
+      s.write.pendingConfirmId = cidApply
+      s.write.confirmKind = "apply"
+      s.write.confirmExpected = finished.target
+      armDrainIfNeeded(s, finished.target, ignoreSet, "apply")
+      return result(s, null, false, { confirmId: cidApply })
     }
 
-    s.write.settlingTarget = null
+    s.write.pendingConfirmId = 0
+    s.write.confirmKind = null
+    s.write.confirmExpected = null
+    s.write.drain = null
     return reconcile(s, false)
   }
 
   if (event === "writeConfirmed") {
     var cp = payload || ({})
-    var prevConfirmedLive = s.live
-    var confDecoded = applyDecodedLive(s, cp)
+    if (s.write.pendingConfirmId === 0 || cp.confirmId !== s.write.pendingConfirmId) {
+      return result(s, null, false)
+    }
+
+    var confKind = s.write.confirmKind
+    var confExpected = s.write.confirmExpected
+    s.write.pendingConfirmId = 0
+    s.write.confirmKind = null
+    s.write.confirmExpected = null
+
+    var confDecoded = decodePayload(cp, s.capability)
     if (!confDecoded.known) {
       return result(s, null, false)
     }
 
-    var hadRollback = s.write.settlingTarget && s.write.settlingTarget.kind === "rollback"
-    var applyExpected = s.write.settlingTarget && s.write.settlingTarget.kind === "apply"
-      ? s.write.settlingTarget.target : null
-    s.write.settlingTarget = null
+    s.barKnown = true
+    s.live = confDecoded.live
 
-    if (hadRollback) {
-      // Authoritative read settled after a failed write; do not re-trigger failedTarget.
+    if (confKind === "rollback") {
+      // Keep drain armed if QML's rawBarConfig still lags behind disk (s.live).
+      if (s.write.drain !== null) {
+        if (s.qmlLive === s.live) {
+          s.write.drain = null
+        } else {
+          s.write.drain.expected = s.live
+        }
+      }
       return result(s, null, false)
     }
 
-    if (applyExpected !== null && s.live !== applyExpected) {
-      // Command exited 0, yet disk disagrees: suppress unbounded retry until inputs change.
-      s.write.failedTarget = applyExpected
-      return result(s, null, false)
-    }
-
-    if (s.write.inFlight === null && s.live !== prevConfirmedLive) {
+    if (confKind === "apply") {
+      if (s.live !== confExpected) {
+        // Disk disagrees with successful exit 0: suppress retry loop until inputs change.
+        s.write.failedTarget = confExpected
+        s.write.drain = null
+        return result(s, null, false)
+      }
+      // Keep drain armed if QML still holds stale pre-apply snapshot so delayed
+      // stale notifications do not erase the confirmed value.
+      if (s.qmlLive === s.live) {
+        s.write.drain = null
+      }
       return reconcile(s, false)
     }
-    return reconcile(s, false)
+
+    return result(s, null, false)
   }
 
   if (event === "sync") {

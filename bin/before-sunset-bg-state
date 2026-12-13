@@ -17,9 +17,18 @@
 # that is known to need a plugin, on a system where the plugin directory was
 # found and the plugin is not in it, is reported as undecodable.
 #
-# Output: {"file": "...", "renderable": true|false}
+# Output: {"file": "...", "fileId": "...", "renderable": true|false}
+# Or {"switching": true} while omarchy-theme-set still holds its lock.
 
 set -uo pipefail
+
+theme_lock="${XDG_RUNTIME_DIR:-/tmp}/omarchy-theme-set.lock"
+if [[ -r $theme_lock ]] && command -v flock >/dev/null 2>&1; then
+  if ! (exec 9<"$theme_lock" && flock -n 9) 2>/dev/null; then
+    jq -n '{switching: true}'
+    exit 0
+  fi
+fi
 
 link="$HOME/.local/state/omarchy/current/background"
 path=$(readlink -f "$link" 2>/dev/null) || exit 0

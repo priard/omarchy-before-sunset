@@ -1472,7 +1472,6 @@ Item {
   }
 
   property int backgroundProbeGen: 0
-  property bool backgroundProbeSettled: false
   property bool backgroundProbeHandled: false
 
   Process {
@@ -1481,8 +1480,7 @@ Item {
       if (!root.backgroundProbeHandled) {
         root.commitBarResult(BarBackgroundState.transition(root.barState, "wallpaper", {
           gen: root.backgroundProbeGen,
-          renderable: true,
-          settled: true
+          renderable: true
         }))
       }
       if (root.backgroundProbePending) Qt.callLater(root.probeBackground)
@@ -1497,14 +1495,24 @@ Item {
         } catch (e) {
           return
         }
-        if (!state || !state.file) return
+        if (!state) return
+
+        if (state.switching === true) {
+          root.backgroundProbeHandled = true
+          root.commitBarResult(BarBackgroundState.transition(root.barState, "wallpaper", {
+            gen: root.backgroundProbeGen,
+            switching: true
+          }))
+          return
+        }
+        if (!state.file) return
 
         root.backgroundProbeHandled = true
         var res = BarBackgroundState.transition(root.barState, "wallpaper", {
           gen: root.backgroundProbeGen,
           renderable: state.renderable === true,
           fileId: String(state.fileId || state.file || ""),
-          settled: root.backgroundProbeSettled
+          switching: false
         })
         root.commitBarResult(res)
         if (res.wallpaperAccepted) {
@@ -1518,7 +1526,7 @@ Item {
 
   property var barState: BarBackgroundState.initial()
   property int inFlightWriteId: 0
-  property bool capabilityProbeAnswered: false
+  property int activeConfirmId: 0
 
   readonly property var rawBarConfig: shellConfig && shellConfig.bar ? shellConfig.bar : null
   readonly property bool shellSupportsBarBackground: barState.capability === "modern"
@@ -1528,13 +1536,16 @@ Item {
 
   function commitBarResult(res) {
     barState = res.state
-    if (res.scheduleWallpaperSettle) wallpaperSettleTimer.restart()
-    else if (barState.wallpaper.ready) wallpaperSettleTimer.stop()
+    if (res.retryWallpaperProbe) wallpaperRetryTimer.restart()
+    else if (barState.wallpaper.ready) wallpaperRetryTimer.stop()
     if (res.persistMemory) {
       memorySavePending = false
       saveMemoryAs(backgroundMemory, barState.memory)
     }
-    if (res.verifyAuthoritative) shellJsonRead.reload()
+    if (res.confirmId > 0) {
+      activeConfirmId = res.confirmId
+      shellJsonRead.reload()
+    }
     if (res.writeEffect !== null) executeBarWrite(res.writeEffect)
   }
 
@@ -1602,6 +1613,8 @@ Item {
     preload: false
     printErrors: false
     onLoaded: {
+      var cid = root.activeConfirmId
+      if (cid <= 0) return
       var data
       try {
         data = JSON.parse(String(text() || "{}"))
@@ -1610,32 +1623,40 @@ Item {
       }
       if (!data || typeof data !== "object" || Array.isArray(data)) return
       root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+        confirmId: cid,
         barConfig: data.bar && typeof data.bar === "object" ? data.bar : ({})
       }))
     }
   }
 
   Timer {
-    id: wallpaperSettleTimer
-    interval: 300
-    onTriggered: root.probeBackground(true)
+    id: wallpaperRetryTimer
+    interval: 100
+    onTriggered: root.probeBackground()
   }
+
+  property string capabilityProbeOut: ""
 
   Process {
     id: capabilityProbe
-    command: ["omarchy-bar", "--help"]
+    command: ["bash", "-c", "OMARCHY_PATH=\"${OMARCHY_PATH:-/usr/share/omarchy}\" omarchy-bar --help"]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: {
-        root.capabilityProbeAnswered = true
-        var modern = String(text || "").indexOf("background [") >= 0
-        root.commitBarResult(BarBackgroundState.transition(root.barState, "capability", modern ? "modern" : "legacy"))
-      }
+      onStreamFinished: root.capabilityProbeOut = String(text || "")
     }
-    onExited: {
-      if (!root.capabilityProbeAnswered) {
-        root.commitBarResult(BarBackgroundState.transition(root.barState, "capability", "legacy"))
+    onExited: function(exitCode) {
+      if (exitCode === 0 && root.capabilityProbeOut !== "") {
+        var modern = root.capabilityProbeOut.indexOf("background [") >= 0
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "capability", {
+          value: modern ? "modern" : "legacy",
+          probed: true
+        }))
+        return
       }
+      root.commitBarResult(BarBackgroundState.transition(root.barState, "capability", {
+        value: "legacy",
+        probed: false
+      }))
     }
   }
 
@@ -1646,15 +1667,14 @@ Item {
   // change is still executing) waits until the operation settles.
   property bool backgroundProbePending: false
 
-  function probeBackground(settled) {
-    if (themeApply.running || backgroundApply.running || backgroundProbe.running) {
+  function probeBackground() {
+    if (themeProcess.running || backgroundApply.running || backgroundProbe.running) {
       backgroundProbePending = true
       return
     }
 
     backgroundProbePending = false
     backgroundProbeGen = barState.themeGen
-    backgroundProbeSettled = settled === true
     backgroundProbeHandled = false
     backgroundProbe.running = true
   }

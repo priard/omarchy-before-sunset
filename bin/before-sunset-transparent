@@ -9,6 +9,8 @@
 
 set -euo pipefail
 
+export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
+
 want="${1:-}"
 
 case "$want" in
