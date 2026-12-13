@@ -25,8 +25,20 @@ function clampForCapability(value, capability) {
   return v
 }
 
+function isValidRawBarFields(barConfig) {
+  if (!barConfig || typeof barConfig !== "object" || Array.isArray(barConfig)) return false
+  if (barConfig.background !== undefined) {
+    var bg = barConfig.background
+    if (bg !== "none" && bg !== "glassy" && bg !== "opaque") return false
+  }
+  if (barConfig.transparent !== undefined && typeof barConfig.transparent !== "boolean") {
+    return false
+  }
+  return true
+}
+
 function decodeBarConfig(barConfig, capability) {
-  if (!barConfig || typeof barConfig !== "object") {
+  if (!isValidRawBarFields(barConfig)) {
     return { known: false, live: "opaque", hasBackgroundKey: false }
   }
   var bg = normalize(barConfig.background)
@@ -104,16 +116,7 @@ function parseShellBarConfig(rawText) {
     return null
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) return null
-  if (data.bar !== undefined) {
-    if (!data.bar || typeof data.bar !== "object" || Array.isArray(data.bar)) return null
-    if (data.bar.background !== undefined) {
-      var bg = data.bar.background
-      if (bg !== "none" && bg !== "glassy" && bg !== "opaque") return null
-    }
-    if (data.bar.transparent !== undefined && typeof data.bar.transparent !== "boolean") {
-      return null
-    }
-  }
+  if (data.bar !== undefined && !isValidRawBarFields(data.bar)) return null
   return data.bar ? cloneRawConfig(data.bar) : ({})
 }
 
@@ -625,9 +628,9 @@ function transition(old, event, payload) {
 
     if (confKind === "apply") {
       if (s.live !== confExpected) {
-        s.write.failedTarget = confExpected
+        if (confThemeGen === s.themeGen) s.write.failedTarget = confExpected
         s.write.drain = null
-        return result(s, null, false)
+        return confThemeGen !== s.themeGen ? reconcile(s, false) : result(s, null, false)
       }
       if (s.qmlLive === s.live) {
         s.write.drain = null

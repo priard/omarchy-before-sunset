@@ -219,13 +219,15 @@ import "{ROOT.as_uri()}" as BS
 
 ShellRoot {{
   id: harnessRoot
+  property var mockBar: ({{ background: "none" }})
+  property var afterLiveMalformed: null
   property var afterMalformed: null
   property var afterRecovery: null
 
   BS.Service {{
     id: svc
     shell: ({{
-      shellConfig: ({{ bar: ({{ background: "none" }}) }}),
+      shellConfig: ({{ bar: harnessRoot.mockBar }}),
       mutateShellConfig: function(fn) {{ return false }}
     }})
     Component.onCompleted: svc.probeBackground()
@@ -250,13 +252,30 @@ ShellRoot {{
   }}
 
   Timer {{
-    interval: 650
+    interval: 600
     running: true
-    onTriggered: writeMalformed.running = true
+    onTriggered: {{
+      // Live shell snapshot updates to Glassy, then receives malformed nested field {{ background: [] }}.
+      harnessRoot.mockBar = ({{ background: "glassy" }})
+      harnessRoot.mockBar = ({{ background: [] }})
+    }}
   }}
 
   Timer {{
-    interval: 900
+    interval: 750
+    running: true
+    onTriggered: {{
+      harnessRoot.afterLiveMalformed = {{
+        remembered: svc.rememberedBarBackground("catppuccin-latte"),
+        barBg: svc.barBackground
+      }}
+      harnessRoot.mockBar = ({{ background: "none" }})
+      writeMalformed.running = true
+    }}
+  }}
+
+  Timer {{
+    interval: 1000
     running: true
     onTriggered: {{
       harnessRoot.afterMalformed = {{
@@ -269,7 +288,7 @@ ShellRoot {{
   }}
 
   Timer {{
-    interval: 1150
+    interval: 1250
     running: true
     onTriggered: {{
       harnessRoot.afterRecovery = {{
@@ -278,6 +297,7 @@ ShellRoot {{
         barBg: svc.barBackground
       }}
       console.log("CONFIRM_RESULT:" + JSON.stringify({{
+        afterLiveMalformed: harnessRoot.afterLiveMalformed,
         afterMalformed: harnessRoot.afterMalformed,
         afterRecovery: harnessRoot.afterRecovery
       }}))
@@ -308,6 +328,10 @@ ShellRoot {{
             self.assertEqual(
                 payload,
                 {
+                    "afterLiveMalformed": {
+                        "remembered": "glassy",
+                        "barBg": "glassy",
+                    },
                     "afterMalformed": {
                         "remembered": "glassy",
                         "pendingConfirmId": 0,
@@ -390,10 +414,12 @@ ShellRoot {{
 
   Process {{
     id: restoreShellJson
-    command: ["bash", "-c", "printf '%s' '{{\\"bar\\":{{\\"background\\":\\"glassy\\"}}}}' > '{shell_json}'"]
+    command: ["bash", "-c", "printf '%s' '{{\\"bar\\":{{\\"background\\":\\"none\\"}}}}' > '{shell_json}'"]
     onExited: {{
+      // Start an unrelated in-flight read first, then immediately issue a real reducer confirmation
+      // so the real confirmation enters queuedConfirmId and must execute to confirm Clear.
       svc.startConfirmRead(903)
-      svc.startConfirmRead(904)
+      svc.pushLiveBarState()
     }}
   }}
 
@@ -444,9 +470,12 @@ ShellRoot {{
     running: true
     onTriggered: {{
       harnessRoot.afterQueuedSuccess = {{
+        pendingConfirmId: svc.barState.write.pendingConfirmId,
         confirmReadRunning: svc.confirmReadRunning,
         loadingConfirmId: svc.loadingConfirmId,
-        queuedConfirmId: svc.queuedConfirmId
+        queuedConfirmId: svc.queuedConfirmId,
+        remembered: svc.rememberedBarBackground("catppuccin-latte"),
+        barBg: svc.barBackground
       }}
       console.log("CONCURRENT_RESULT:" + JSON.stringify({{
         afterDirtyBurst: harnessRoot.afterDirtyBurst,
@@ -491,9 +520,12 @@ ShellRoot {{
                         "queuedConfirmId": 0,
                     },
                     "afterQueuedSuccess": {
+                        "pendingConfirmId": 0,
                         "confirmReadRunning": False,
                         "loadingConfirmId": 0,
                         "queuedConfirmId": 0,
+                        "remembered": "none",
+                        "barBg": "none",
                     },
                 },
             )
