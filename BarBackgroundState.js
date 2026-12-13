@@ -474,6 +474,10 @@ function transition(old, event, payload) {
         s.live = decoded.live
         return reconcile(s, false)
       }
+      if (s.write.pendingConfirmId !== 0 && s.write.confirmThemeGen !== s.themeGen) {
+        s.write.confirmDirty = true
+        return result(s, null, false)
+      }
       // A distinct value that could not come from the previous write is a new manual change.
       s.write.drain = null
       clearConfirm(s)

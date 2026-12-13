@@ -608,6 +608,29 @@ function bootReady(opts) {
   assert.equal(rT.state.memory.night, 'opaque');
   assert.equal(rT.writeEffect && rT.writeEffect.target, 'opaque');
 
+  // Opposite ordering under the same queued rollback: live(Clear) arrives right after live(Glassy)
+  // before cT1 returns; originating generation must be preserved without overwriting Night's Opaque.
+  let rT2 = bootReady({
+    theme: 'day',
+    memory: { status: 'ready', data: { night: 'opaque' } },
+    barConfig: { background: 'opaque' }
+  });
+  rT2 = stepBar(rT2.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const wT2 = rT2.writeEffect.id;
+  rT2 = stepBar(rT2.state, 'theme', 'night');
+  rT2 = stepBar(rT2.state, 'wallpaper', { gen: rT2.state.themeGen, renderable: true, fileId: 'night-bg', switching: false });
+  rT2 = stepBar(rT2.state, 'writeFinished', { id: wT2, ok: false, barConfig: { background: 'opaque' } });
+  const cT2a = rT2.confirmId;
+  assert(cT2a > 0);
+  rT2 = stepBar(rT2.state, 'live', { barConfig: { background: 'glassy' } });
+  rT2 = stepBar(rT2.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(rT2.persistMemory, false);
+  assert.equal(rT2.state.memory.night, 'opaque');
+  rT2 = stepBar(rT2.state, 'writeConfirmed', { confirmId: cT2a, barConfig: { background: 'none' } });
+  assert.equal(rT2.confirmId, 0);
+  assert.equal(rT2.state.memory.night, 'opaque');
+  assert.equal(rT2.writeEffect && rT2.writeEffect.target, 'opaque');
+
   // Case U: Night wants Glassy (matching in-flight Day Glassy, so queued === null) after transient
   // Glassy -> Clear notifications were already seen. Day's write failure must neither set failedTarget
   // nor skip early failure reconciliation for Night.
