@@ -405,11 +405,100 @@ function bootReady(opts) {
   assert.equal(rI.state.live, 'none');
   assert.equal(rI.state.memory.day, 'none');
 
-  // parseShellBarConfig rejects empty strings, invalid JSON, arrays, and non-object bar blocks.
-  for (const badText of ['', '   \n', '{not json', '[]', 'null', '{"bar":[]}', '{"bar":"glassy"}', '{"bar":null}']) {
+  // Case J: Rollback confirmation dirtied by the transient notification triggers follow-up echoOrManual
+  // so a subsequent manual change on disk is not missed.
+  let rJ = bootReady({ theme: 'day', barConfig: { background: 'opaque' } });
+  rJ = stepBar(rJ.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rJ = stepBar(rJ.state, 'writeFinished', { id: rJ.writeEffect.id, ok: false, barConfig: { background: 'opaque' } });
+  const cJ1 = rJ.confirmId;
+  assert(cJ1 > 0);
+  rJ = stepBar(rJ.state, 'live', { barConfig: { background: 'glassy' } });
+  assert.equal(rJ.confirmId, 0);
+  rJ = stepBar(rJ.state, 'writeConfirmed', { confirmId: cJ1, barConfig: { background: 'opaque' } });
+  const cJ2 = rJ.confirmId;
+  assert(cJ2 > cJ1);
+  rJ = stepBar(rJ.state, 'writeConfirmed', { confirmId: cJ2, barConfig: { background: 'none' } });
+  assert.equal(rJ.persistMemory, true);
+  assert.equal(rJ.state.memory.day, 'none');
+
+  // Case K: Echo/manual confirmation dirtied by a second ambiguous notification schedules a follow-up read
+  // when the first read still saw the prior disk value.
+  let rK = bootReady({ theme: 'day', barConfig: { background: 'none' } });
+  rK = stepBar(rK.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rK = stepBar(rK.state, 'writeFinished', { id: rK.writeEffect.id, ok: true, barConfig: { background: 'none' } });
+  rK = stepBar(rK.state, 'writeConfirmed', { confirmId: rK.confirmId, barConfig: { background: 'glassy' } });
+  rK = stepBar(rK.state, 'live', { barConfig: { background: 'none' } });
+  const cK1 = rK.confirmId;
+  assert(cK1 > 0);
+  rK = stepBar(rK.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(rK.confirmId, 0);
+  rK = stepBar(rK.state, 'writeConfirmed', { confirmId: cK1, barConfig: { background: 'glassy' } });
+  const cK2 = rK.confirmId;
+  assert(cK2 > cK1);
+  rK = stepBar(rK.state, 'writeConfirmed', { confirmId: cK2, barConfig: { background: 'none' } });
+  assert.equal(rK.persistMemory, true);
+  assert.equal(rK.state.memory.day, 'none');
+
+  // Case L: Switching day -> night while an apply confirmation is dirty preserves the originating
+  // theme generation so the follow-up echoOrManual read cannot overwrite night's saved preference.
+  let rL = bootReady({
+    theme: 'day',
+    memory: { status: 'ready', data: { night: 'glassy' } },
+    barConfig: { background: 'none' }
+  });
+  rL = stepBar(rL.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rL = stepBar(rL.state, 'writeFinished', { id: rL.writeEffect.id, ok: true, barConfig: { background: 'none' } });
+  const cL1 = rL.confirmId;
+  rL = stepBar(rL.state, 'live', { barConfig: { background: 'none' } });
+  rL = stepBar(rL.state, 'theme', 'night');
+  rL = stepBar(rL.state, 'wallpaper', { gen: rL.state.themeGen, renderable: true, fileId: 'night-bg', switching: false });
+  rL = stepBar(rL.state, 'writeConfirmed', { confirmId: cL1, barConfig: { background: 'glassy' } });
+  const cL2 = rL.confirmId;
+  assert(cL2 > cL1);
+  rL = stepBar(rL.state, 'writeConfirmed', { confirmId: cL2, barConfig: { background: 'none' } });
+  assert.equal(rL.state.memory.night, 'glassy');
+  assert.equal(rL.writeEffect && rL.writeEffect.target, 'glassy');
+
+  // Case M: A failed confirmation read (ok: false) while confirmDirty is set schedules one fresh retry
+  // instead of dropping the second ambiguous notification; a subsequent ok: false without dirty stops cleanly.
+  let rM = bootReady({ theme: 'day', barConfig: { background: 'none' } });
+  rM = stepBar(rM.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rM = stepBar(rM.state, 'writeFinished', { id: rM.writeEffect.id, ok: true, barConfig: { background: 'none' } });
+  rM = stepBar(rM.state, 'writeConfirmed', { confirmId: rM.confirmId, barConfig: { background: 'glassy' } });
+  rM = stepBar(rM.state, 'live', { barConfig: { background: 'none' } });
+  const cM1 = rM.confirmId;
+  rM = stepBar(rM.state, 'live', { barConfig: { background: 'none' } });
+  rM = stepBar(rM.state, 'writeConfirmed', { confirmId: cM1, ok: false });
+  const cM2 = rM.confirmId;
+  assert(cM2 > cM1);
+  assert.equal(rM.state.memory.day, 'glassy');
+  rM = stepBar(rM.state, 'writeConfirmed', { confirmId: cM2, barConfig: { background: 'none' } });
+  assert.equal(rM.persistMemory, true);
+  assert.equal(rM.state.memory.day, 'none');
+
+  // parseShellBarConfig rejects empty strings, invalid JSON, arrays, non-object bar blocks, and malformed nested fields.
+  for (const badText of [
+    '',
+    '   \n',
+    '{not json',
+    '[]',
+    'null',
+    '{"bar":[]}',
+    '{"bar":"glassy"}',
+    '{"bar":null}',
+    '{"bar":{"background":[]}}',
+    '{"bar":{"background":"bogus"}}',
+    '{"bar":{"background":true}}',
+    '{"bar":{"background":null}}',
+    '{"bar":{"transparent":"false"}}',
+    '{"bar":{"transparent":[]}}',
+    '{"bar":{"transparent":null}}'
+  ]) {
     assert.equal(bar.parseShellBarConfig(badText), null);
   }
-  assert.deepEqual(clonePlain(bar.parseShellBarConfig('{"bar":{"background":"glassy"}}')), { background: 'glassy' });
+  assert.deepEqual(clonePlain(bar.parseShellBarConfig('{}')), {});
+  assert.deepEqual(clonePlain(bar.parseShellBarConfig('{"bar":{"position":"top","background":"glassy"}}')), { background: 'glassy' });
+  assert.deepEqual(clonePlain(bar.parseShellBarConfig('{"bar":{"transparent":false}}')), { transparent: false });
 
   // Restore Glassy for remaining checks, then verify unchanged memory/wallpaper do not retry failed Glassy.
   r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });

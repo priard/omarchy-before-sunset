@@ -104,10 +104,35 @@ function parseShellBarConfig(rawText) {
     return null
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) return null
-  if (data.bar !== undefined && (!data.bar || typeof data.bar !== "object" || Array.isArray(data.bar))) {
-    return null
+  if (data.bar !== undefined) {
+    if (!data.bar || typeof data.bar !== "object" || Array.isArray(data.bar)) return null
+    if (data.bar.background !== undefined) {
+      var bg = data.bar.background
+      if (bg !== "none" && bg !== "glassy" && bg !== "opaque") return null
+    }
+    if (data.bar.transparent !== undefined && typeof data.bar.transparent !== "boolean") {
+      return null
+    }
   }
   return data.bar ? cloneRawConfig(data.bar) : ({})
+}
+
+function clearConfirm(s) {
+  s.write.pendingConfirmId = 0
+  s.write.confirmKind = null
+  s.write.confirmExpected = null
+  s.write.confirmThemeGen = 0
+  s.write.confirmDirty = false
+}
+
+function startConfirm(s, kind, expected, themeGen) {
+  var cid = s.write.nextId++
+  s.write.pendingConfirmId = cid
+  s.write.confirmKind = kind
+  s.write.confirmExpected = expected
+  s.write.confirmThemeGen = themeGen
+  s.write.confirmDirty = false
+  return cid
 }
 
 function initial() {
@@ -255,11 +280,7 @@ function reconcile(old, memoryChanged, extras) {
   var id = s.write.nextId++
   s.write.inFlight = { id: id, target: want, prevLive: s.live, saw: [s.qmlLive] }
   s.write.queued = null
-  s.write.pendingConfirmId = 0
-  s.write.confirmKind = null
-  s.write.confirmExpected = null
-  s.write.confirmThemeGen = 0
-  s.write.confirmDirty = false
+  clearConfirm(s)
   s.write.drain = null
   s.write.failedTarget = null
   return result(s, { id: id, target: want }, persist, extras)
@@ -425,12 +446,7 @@ function transition(old, event, payload) {
       if (s.write.drain.awaitingTransient && decoded.live === s.write.drain.awaitingTransient) {
         s.write.drain.awaitingTransient = null
         if (s.write.pendingConfirmId === 0) {
-          var cidEcho = s.write.nextId++
-          s.write.pendingConfirmId = cidEcho
-          s.write.confirmKind = "echoOrManual"
-          s.write.confirmExpected = s.live
-          s.write.confirmThemeGen = s.themeGen
-          s.write.confirmDirty = false
+          var cidEcho = startConfirm(s, "echoOrManual", s.live, s.themeGen)
           return result(s, null, false, { confirmId: cidEcho })
         }
         s.write.confirmDirty = true
@@ -438,12 +454,7 @@ function transition(old, event, payload) {
       }
       if (s.write.drain.ignore.indexOf(decoded.live) >= 0) {
         if (s.write.pendingConfirmId === 0) {
-          var cidEcho2 = s.write.nextId++
-          s.write.pendingConfirmId = cidEcho2
-          s.write.confirmKind = "echoOrManual"
-          s.write.confirmExpected = s.live
-          s.write.confirmThemeGen = s.themeGen
-          s.write.confirmDirty = false
+          var cidEcho2 = startConfirm(s, "echoOrManual", s.live, s.themeGen)
           return result(s, null, false, { confirmId: cidEcho2 })
         }
         s.write.confirmDirty = true
@@ -455,21 +466,13 @@ function transition(old, event, payload) {
           return result(s, null, false)
         }
         s.write.drain = null
-        s.write.pendingConfirmId = 0
-        s.write.confirmKind = null
-        s.write.confirmExpected = null
-        s.write.confirmThemeGen = 0
-        s.write.confirmDirty = false
+        clearConfirm(s)
         s.live = decoded.live
         return reconcile(s, false)
       }
       // A distinct value that could not come from the previous write is a new manual change.
       s.write.drain = null
-      s.write.pendingConfirmId = 0
-      s.write.confirmKind = null
-      s.write.confirmExpected = null
-      s.write.confirmThemeGen = 0
-      s.write.confirmDirty = false
+      clearConfirm(s)
     }
 
     var prevLive = s.live
@@ -521,18 +524,11 @@ function transition(old, event, payload) {
       var transientUnseen = finished.target !== finished.prevLive
         && finished.saw.indexOf(finished.target) < 0
       if (s.live !== finished.prevLive || s.qmlLive !== finished.prevLive || transientUnseen) {
-        var cidFail = s.write.nextId++
-        s.write.pendingConfirmId = cidFail
-        s.write.confirmKind = "rollback"
-        s.write.confirmExpected = finished.prevLive
-        s.write.confirmThemeGen = s.themeGen
+        var cidFail = startConfirm(s, "rollback", finished.prevLive, s.themeGen)
         armDrain(s, finished.prevLive, ignoreSet.concat([finished.target]), "rollback", transientUnseen ? finished.target : null)
         return result(s, null, false, { confirmId: cidFail })
       }
-      s.write.pendingConfirmId = 0
-      s.write.confirmKind = null
-      s.write.confirmExpected = null
-      s.write.confirmThemeGen = 0
+      clearConfirm(s)
       s.write.drain = null
       return result(s, null, false)
     }
@@ -542,28 +538,18 @@ function transition(old, event, payload) {
 
     if (s.write.queued !== null) {
       s.write.queued = null
-      s.write.pendingConfirmId = 0
-      s.write.confirmKind = null
-      s.write.confirmExpected = null
-      s.write.confirmThemeGen = 0
+      clearConfirm(s)
       s.write.drain = null
       return reconcile(s, false)
     }
 
     if (!finDecoded.known || finDecoded.live !== finished.target) {
-      var cidApply = s.write.nextId++
-      s.write.pendingConfirmId = cidApply
-      s.write.confirmKind = "apply"
-      s.write.confirmExpected = finished.target
-      s.write.confirmThemeGen = s.themeGen
+      var cidApply = startConfirm(s, "apply", finished.target, s.themeGen)
       armDrain(s, finished.target, ignoreSet, "apply", null)
       return result(s, null, false, { confirmId: cidApply })
     }
 
-    s.write.pendingConfirmId = 0
-    s.write.confirmKind = null
-    s.write.confirmExpected = null
-    s.write.confirmThemeGen = 0
+    clearConfirm(s)
     s.write.drain = null
     return reconcile(s, false)
   }
@@ -578,13 +564,13 @@ function transition(old, event, payload) {
     var confExpected = s.write.confirmExpected
     var confThemeGen = s.write.confirmThemeGen
     var wasDirty = s.write.confirmDirty
-    s.write.pendingConfirmId = 0
-    s.write.confirmKind = null
-    s.write.confirmExpected = null
-    s.write.confirmThemeGen = 0
-    s.write.confirmDirty = false
+    clearConfirm(s)
 
     if (cp.ok === false) {
+      if (wasDirty && s.write.drain !== null) {
+        var cidRetry = startConfirm(s, confKind, confExpected, confThemeGen)
+        return result(s, null, false, { confirmId: cidRetry })
+      }
       return result(s, null, false)
     }
 
@@ -609,11 +595,7 @@ function transition(old, event, payload) {
         }
       }
       if (wasDirty && s.write.drain !== null) {
-        var cidNextR = s.write.nextId++
-        s.write.pendingConfirmId = cidNextR
-        s.write.confirmKind = "echoOrManual"
-        s.write.confirmExpected = s.live
-        s.write.confirmThemeGen = s.themeGen
+        var cidNextR = startConfirm(s, "echoOrManual", s.live, confThemeGen)
         return result(s, null, false, { confirmId: cidNextR })
       }
       return result(s, null, false)
@@ -635,11 +617,7 @@ function transition(old, event, payload) {
         return reconcile(s, false)
       }
       if (wasDirty && s.write.drain !== null) {
-        var cidNextE = s.write.nextId++
-        s.write.pendingConfirmId = cidNextE
-        s.write.confirmKind = "echoOrManual"
-        s.write.confirmExpected = s.live
-        s.write.confirmThemeGen = s.themeGen
+        var cidNextE = startConfirm(s, "echoOrManual", s.live, confThemeGen)
         return result(s, null, false, { confirmId: cidNextE })
       }
       return result(s, null, false)
@@ -654,11 +632,7 @@ function transition(old, event, payload) {
       if (s.qmlLive === s.live) {
         s.write.drain = null
       } else if (wasDirty && s.write.drain !== null) {
-        var cidNextA = s.write.nextId++
-        s.write.pendingConfirmId = cidNextA
-        s.write.confirmKind = "echoOrManual"
-        s.write.confirmExpected = s.live
-        s.write.confirmThemeGen = s.themeGen
+        var cidNextA = startConfirm(s, "echoOrManual", s.live, confThemeGen)
         return result(s, null, false, { confirmId: cidNextA })
       }
       return reconcile(s, false)

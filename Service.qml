@@ -1537,6 +1537,16 @@ Item {
   readonly property bool barTransparent: barBackground === "none"
   readonly property bool barStateKnown: barState.barKnown
 
+  function performConfirmRead() {
+    if (!confirmReadRunning) return
+    var targetPath = root.home + "/.config/omarchy/shell.json"
+    if (shellJsonRead.path === "") {
+      shellJsonRead.path = targetPath
+    } else {
+      shellJsonRead.reload()
+    }
+  }
+
   function startConfirmRead(cid) {
     if (confirmReadRunning) {
       queuedConfirmId = cid
@@ -1545,12 +1555,33 @@ Item {
     loadingConfirmId = cid
     queuedConfirmId = 0
     confirmReadRunning = true
-    var targetPath = root.home + "/.config/omarchy/shell.json"
-    if (shellJsonRead.path === "") {
-      shellJsonRead.path = targetPath
-    } else {
-      shellJsonRead.reload()
+    Qt.callLater(performConfirmRead)
+  }
+
+  function finishConfirmRead(ok, rawText) {
+    var cid = root.loadingConfirmId
+    root.loadingConfirmId = 0
+    root.confirmReadRunning = false
+    if (root.queuedConfirmId > 0) {
+      var nextCid = root.queuedConfirmId
+      root.queuedConfirmId = 0
+      root.startConfirmRead(nextCid)
+      return
     }
+    if (cid <= 0) return
+    var barCfg = ok ? BarBackgroundState.parseShellBarConfig(rawText) : null
+    if (barCfg === null) {
+      root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+        confirmId: cid,
+        ok: false
+      }))
+      return
+    }
+    root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+      confirmId: cid,
+      ok: true,
+      barConfig: barCfg
+    }))
   }
 
   function commitBarResult(res) {
@@ -1628,48 +1659,8 @@ Item {
     path: ""
     preload: true
     printErrors: false
-    onLoaded: {
-      var cid = root.loadingConfirmId
-      root.loadingConfirmId = 0
-      root.confirmReadRunning = false
-      if (root.queuedConfirmId > 0) {
-        var nextCid = root.queuedConfirmId
-        root.queuedConfirmId = 0
-        root.startConfirmRead(nextCid)
-        return
-      }
-      if (cid <= 0) return
-      var barCfg = BarBackgroundState.parseShellBarConfig(text())
-      if (barCfg === null) {
-        root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
-          confirmId: cid,
-          ok: false
-        }))
-        return
-      }
-      root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
-        confirmId: cid,
-        ok: true,
-        barConfig: barCfg
-      }))
-    }
-    onLoadFailed: {
-      var cid = root.loadingConfirmId
-      root.loadingConfirmId = 0
-      root.confirmReadRunning = false
-      if (root.queuedConfirmId > 0) {
-        var nextCid = root.queuedConfirmId
-        root.queuedConfirmId = 0
-        root.startConfirmRead(nextCid)
-        return
-      }
-      if (cid > 0) {
-        root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
-          confirmId: cid,
-          ok: false
-        }))
-      }
-    }
+    onLoaded: root.finishConfirmRead(true, text())
+    onLoadFailed: root.finishConfirmRead(false, "")
   }
 
   Timer {
