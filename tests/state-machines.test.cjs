@@ -547,6 +547,42 @@ function bootReady(opts) {
   assert.equal(rQ.state.memory.night, 'glassy');
   assert.equal(rQ.writeEffect && rQ.writeEffect.target, 'glassy');
 
+  // Case R: Switching to Night while Day's Glassy write is STILL in flight captures Day's originating
+  // themeGen so a mismatching writeFinished -> apply confirmation cannot set failedTarget under Night.
+  let rR = bootReady({
+    theme: 'day',
+    memory: { status: 'ready', data: { night: 'glassy' } },
+    barConfig: { background: 'none' }
+  });
+  rR = stepBar(rR.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const wR1 = rR.writeEffect.id;
+  rR = stepBar(rR.state, 'theme', 'night');
+  rR = stepBar(rR.state, 'writeFinished', { id: wR1, ok: true, barConfig: { background: 'none' } });
+  const cR1 = rR.confirmId;
+  assert(cR1 > 0);
+  rR = stepBar(rR.state, 'wallpaper', { gen: rR.state.themeGen, renderable: true, fileId: 'night-bg', switching: false });
+  rR = stepBar(rR.state, 'writeConfirmed', { confirmId: cR1, barConfig: { background: 'none' } });
+  assert.equal(rR.writeEffect && rR.writeEffect.target, 'glassy');
+  rR = stepBar(rR.state, 'sync');
+  assert.equal(rR.state.memory.night, 'glassy');
+
+  // Case S: Day's failed Glassy write starts rollback confirmation; Night becomes ready with saved
+  // Opaque; clean rollback confirmation reporting Clear immediately reconciles Night back to Opaque.
+  let rS = bootReady({
+    theme: 'day',
+    memory: { status: 'ready', data: { night: 'opaque' } },
+    barConfig: { background: 'opaque' }
+  });
+  rS = stepBar(rS.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rS = stepBar(rS.state, 'writeFinished', { id: rS.writeEffect.id, ok: false, barConfig: { background: 'opaque' } });
+  const cS1 = rS.confirmId;
+  assert(cS1 > 0);
+  rS = stepBar(rS.state, 'theme', 'night');
+  rS = stepBar(rS.state, 'wallpaper', { gen: rS.state.themeGen, renderable: true, fileId: 'night-bg', switching: false });
+  rS = stepBar(rS.state, 'writeConfirmed', { confirmId: cS1, barConfig: { background: 'none' } });
+  assert.equal(rS.state.memory.night, 'opaque');
+  assert.equal(rS.writeEffect && rS.writeEffect.target, 'opaque');
+
   // parseShellBarConfig rejects empty strings, invalid JSON, arrays, non-object bar blocks, and malformed nested fields.
   for (const badText of [
     '',

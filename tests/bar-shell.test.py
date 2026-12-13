@@ -252,11 +252,19 @@ ShellRoot {{
   }}
 
   Timer {{
-    interval: 600
+    interval: 550
     running: true
     onTriggered: {{
-      // Live shell snapshot updates to Glassy, then receives malformed nested field {{ background: [] }}.
+      // Deliver valid Glassy snapshot in its own turn so Qt.callLater does not coalesce it away.
       harnessRoot.mockBar = ({{ background: "glassy" }})
+    }}
+  }}
+
+  Timer {{
+    interval: 650
+    running: true
+    onTriggered: {{
+      // Now deliver malformed nested field {{ background: [] }} through the live shell API.
       harnessRoot.mockBar = ({{ background: [] }})
     }}
   }}

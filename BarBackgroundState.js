@@ -195,7 +195,8 @@ function cloneState(old) {
             id: old.write.inFlight.id,
             target: old.write.inFlight.target,
             prevLive: old.write.inFlight.prevLive,
-            saw: old.write.inFlight.saw.slice()
+            saw: old.write.inFlight.saw.slice(),
+            themeGen: old.write.inFlight.themeGen
           }
         : null,
       queued: old.write.queued,
@@ -281,7 +282,7 @@ function reconcile(old, memoryChanged, extras) {
   }
 
   var id = s.write.nextId++
-  s.write.inFlight = { id: id, target: want, prevLive: s.live, saw: [s.qmlLive] }
+  s.write.inFlight = { id: id, target: want, prevLive: s.live, saw: [s.qmlLive], themeGen: s.themeGen }
   s.write.queued = null
   clearConfirm(s)
   s.write.drain = null
@@ -515,7 +516,9 @@ function transition(old, event, payload) {
     if (!p.ok) {
       var hadQueued = s.write.queued !== null
       s.write.queued = null
-      s.write.failedTarget = finished.target
+      if (finished.themeGen === s.themeGen) {
+        s.write.failedTarget = finished.target
+      }
       if (hadQueued) {
         s.live = finDecoded.known ? finDecoded.live : finished.prevLive
         s.write.drain = null
@@ -527,13 +530,13 @@ function transition(old, event, payload) {
       var transientUnseen = finished.target !== finished.prevLive
         && finished.saw.indexOf(finished.target) < 0
       if (s.live !== finished.prevLive || s.qmlLive !== finished.prevLive || transientUnseen) {
-        var cidFail = startConfirm(s, "rollback", finished.prevLive, s.themeGen)
+        var cidFail = startConfirm(s, "rollback", finished.prevLive, finished.themeGen)
         armDrain(s, finished.prevLive, ignoreSet.concat([finished.target]), "rollback", transientUnseen ? finished.target : null)
         return result(s, null, false, { confirmId: cidFail })
       }
       clearConfirm(s)
       s.write.drain = null
-      return result(s, null, false)
+      return finished.themeGen !== s.themeGen ? reconcile(s, false) : result(s, null, false)
     }
 
     // Command exited 0, so disk holds finished.target even if QML snapshot lags.
@@ -547,7 +550,7 @@ function transition(old, event, payload) {
     }
 
     if (!finDecoded.known || finDecoded.live !== finished.target) {
-      var cidApply = startConfirm(s, "apply", finished.target, s.themeGen)
+      var cidApply = startConfirm(s, "apply", finished.target, finished.themeGen)
       armDrain(s, finished.target, ignoreSet, "apply", null)
       return result(s, null, false, { confirmId: cidApply })
     }
@@ -601,7 +604,7 @@ function transition(old, event, payload) {
         var cidNextR = startConfirm(s, "echoOrManual", s.live, confThemeGen)
         return result(s, null, false, { confirmId: cidNextR })
       }
-      return result(s, null, false)
+      return confThemeGen !== s.themeGen ? reconcile(s, false) : result(s, null, false)
     }
 
     if (confKind === "echoOrManual") {
