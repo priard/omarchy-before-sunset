@@ -1472,6 +1472,7 @@ Item {
   }
 
   property int backgroundProbeGen: 0
+  property bool backgroundProbeSettled: false
   property bool backgroundProbeHandled: false
 
   Process {
@@ -1480,7 +1481,8 @@ Item {
       if (!root.backgroundProbeHandled) {
         root.commitBarResult(BarBackgroundState.transition(root.barState, "wallpaper", {
           gen: root.backgroundProbeGen,
-          renderable: true
+          renderable: true,
+          settled: true
         }))
       }
       if (root.backgroundProbePending) Qt.callLater(root.probeBackground)
@@ -1498,13 +1500,16 @@ Item {
         if (!state || !state.file) return
 
         root.backgroundProbeHandled = true
-        if (root.backgroundProbeGen === root.barState.themeGen) {
+        var res = BarBackgroundState.transition(root.barState, "wallpaper", {
+          gen: root.backgroundProbeGen,
+          renderable: state.renderable === true,
+          fileId: String(state.fileId || state.file || ""),
+          settled: root.backgroundProbeSettled
+        })
+        root.commitBarResult(res)
+        if (res.wallpaperAccepted) {
           root.rememberBackground(root.currentTheme, String(state.file))
         }
-        root.commitBarResult(BarBackgroundState.transition(root.barState, "wallpaper", {
-          gen: root.backgroundProbeGen,
-          renderable: state.renderable === true
-        }))
       }
     }
   }
@@ -1523,9 +1528,13 @@ Item {
 
   function commitBarResult(res) {
     barState = res.state
-    if (barState.write.settlingTarget !== null) barWriteSettleTimer.restart()
-    else barWriteSettleTimer.stop()
-    if (res.persistMemory) saveMemoryAs(backgroundMemory, barState.memory)
+    if (res.scheduleWallpaperSettle) wallpaperSettleTimer.restart()
+    else if (barState.wallpaper.ready) wallpaperSettleTimer.stop()
+    if (res.persistMemory) {
+      memorySavePending = false
+      saveMemoryAs(backgroundMemory, barState.memory)
+    }
+    if (res.verifyAuthoritative) shellJsonRead.reload()
     if (res.writeEffect !== null) executeBarWrite(res.writeEffect)
   }
 
@@ -1585,10 +1594,31 @@ Item {
     }
   }
 
+  // Authoritative read of shell.json used only when a write completes before QML's
+  // cached barConfig snapshot catches up (or after a failed rollback).
+  FileView {
+    id: shellJsonRead
+    path: root.home + "/.config/omarchy/shell.json"
+    preload: false
+    printErrors: false
+    onLoaded: {
+      var data
+      try {
+        data = JSON.parse(String(text() || "{}"))
+      } catch (e) {
+        return
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) return
+      root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+        barConfig: data.bar && typeof data.bar === "object" ? data.bar : ({})
+      }))
+    }
+  }
+
   Timer {
-    id: barWriteSettleTimer
-    interval: 500
-    onTriggered: root.commitBarResult(BarBackgroundState.transition(root.barState, "writeSettled"))
+    id: wallpaperSettleTimer
+    interval: 300
+    onTriggered: root.probeBackground(true)
   }
 
   Process {
@@ -1612,19 +1642,19 @@ Item {
   onRawBarConfigChanged: Qt.callLater(pushLiveBarState)
   onCurrentThemeChanged: commitBarResult(BarBackgroundState.transition(barState, "theme", currentTheme))
 
-  // A probe request arriving while one is in flight is the one that matters —
-  // it carries the change that just happened. Dropping it leaves the remembered
-  // wallpaper a step behind until something else disturbs the directory.
+  // A probe request arriving while one is in flight (or while a theme/background
+  // change is still executing) waits until the operation settles.
   property bool backgroundProbePending: false
 
-  function probeBackground() {
-    if (backgroundProbe.running) {
+  function probeBackground(settled) {
+    if (themeApply.running || backgroundApply.running || backgroundProbe.running) {
       backgroundProbePending = true
       return
     }
 
     backgroundProbePending = false
     backgroundProbeGen = barState.themeGen
+    backgroundProbeSettled = settled === true
     backgroundProbeHandled = false
     backgroundProbe.running = true
   }
@@ -1636,9 +1666,14 @@ Item {
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
+      var rawText = String(text() || "").trim()
+      if (rawText === "") {
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "memory", { status: "failed" }))
+        return
+      }
       var data
       try {
-        data = JSON.parse(String(text() || "{}"))
+        data = JSON.parse(rawText)
       } catch (e) {
         root.commitBarResult(BarBackgroundState.transition(root.barState, "memory", { status: "failed" }))
         return

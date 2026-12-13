@@ -26,10 +26,12 @@ path=$(readlink -f "$link" 2>/dev/null) || exit 0
 [[ -f $path ]] || exit 0
 
 name=$(basename "$path")
+file_id=$(stat -Lc '%d:%i' "$path" 2>/dev/null || true)
+file_id="${file_id}:${path}"
 extension=$(tr '[:upper:]' '[:lower:]' <<<"${name##*.}")
 
 report() {
-  jq -n --arg file "$name" --argjson renderable "$1" '{$file, $renderable}'
+  jq -n --arg file "$name" --arg fileId "$file_id" --argjson renderable "$1" '{$file, $fileId, $renderable}'
   exit 0
 }
 
