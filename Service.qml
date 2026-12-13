@@ -1545,7 +1545,12 @@ Item {
     loadingConfirmId = cid
     queuedConfirmId = 0
     confirmReadRunning = true
-    shellJsonRead.reload()
+    var targetPath = root.home + "/.config/omarchy/shell.json"
+    if (shellJsonRead.path === "") {
+      shellJsonRead.path = targetPath
+    } else {
+      shellJsonRead.reload()
+    }
   }
 
   function commitBarResult(res) {
@@ -1620,8 +1625,8 @@ Item {
   // cached barConfig snapshot catches up (or after a failed rollback).
   FileView {
     id: shellJsonRead
-    path: root.home + "/.config/omarchy/shell.json"
-    preload: false
+    path: ""
+    preload: true
     printErrors: false
     onLoaded: {
       var cid = root.loadingConfirmId
@@ -1633,32 +1638,19 @@ Item {
         root.startConfirmRead(nextCid)
         return
       }
-      var data
-      try {
-        data = JSON.parse(String(text() || "{}"))
-      } catch (e) {
-        if (cid > 0) {
-          root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
-            confirmId: cid,
-            ok: false
-          }))
-        }
-        return
-      }
-      if (!data || typeof data !== "object" || Array.isArray(data)) {
-        if (cid > 0) {
-          root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
-            confirmId: cid,
-            ok: false
-          }))
-        }
-        return
-      }
       if (cid <= 0) return
+      var barCfg = BarBackgroundState.parseShellBarConfig(text())
+      if (barCfg === null) {
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+          confirmId: cid,
+          ok: false
+        }))
+        return
+      }
       root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
         confirmId: cid,
         ok: true,
-        barConfig: data.bar && typeof data.bar === "object" ? data.bar : ({})
+        barConfig: barCfg
       }))
     }
     onLoadFailed: {

@@ -87,11 +87,27 @@ function addUnique(list, item) {
 }
 
 function cloneRawConfig(raw) {
-  if (!raw || typeof raw !== "object") return null
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   var copy = ({})
   if (raw.background !== undefined) copy.background = raw.background
   if (raw.transparent !== undefined) copy.transparent = raw.transparent
   return copy
+}
+
+function parseShellBarConfig(rawText) {
+  var trimmed = String(rawText || "").replace(/^\s+|\s+$/g, "")
+  if (trimmed === "") return null
+  var data
+  try {
+    data = JSON.parse(trimmed)
+  } catch (e) {
+    return null
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null
+  if (data.bar !== undefined && (!data.bar || typeof data.bar !== "object" || Array.isArray(data.bar))) {
+    return null
+  }
+  return data.bar ? cloneRawConfig(data.bar) : ({})
 }
 
 function initial() {
@@ -117,6 +133,7 @@ function initial() {
       confirmKind: null,
       confirmExpected: null,
       confirmThemeGen: 0,
+      confirmDirty: false,
       drain: null,
       failedTarget: null
     }
@@ -158,6 +175,7 @@ function cloneState(old) {
       confirmKind: old.write.confirmKind,
       confirmExpected: old.write.confirmExpected,
       confirmThemeGen: old.write.confirmThemeGen,
+      confirmDirty: old.write.confirmDirty,
       drain: old.write.drain
         ? {
             expected: old.write.drain.expected,
@@ -241,6 +259,7 @@ function reconcile(old, memoryChanged, extras) {
   s.write.confirmKind = null
   s.write.confirmExpected = null
   s.write.confirmThemeGen = 0
+  s.write.confirmDirty = false
   s.write.drain = null
   s.write.failedTarget = null
   return result(s, { id: id, target: want }, persist, extras)
@@ -411,8 +430,10 @@ function transition(old, event, payload) {
           s.write.confirmKind = "echoOrManual"
           s.write.confirmExpected = s.live
           s.write.confirmThemeGen = s.themeGen
+          s.write.confirmDirty = false
           return result(s, null, false, { confirmId: cidEcho })
         }
+        s.write.confirmDirty = true
         return result(s, null, false)
       }
       if (s.write.drain.ignore.indexOf(decoded.live) >= 0) {
@@ -422,8 +443,10 @@ function transition(old, event, payload) {
           s.write.confirmKind = "echoOrManual"
           s.write.confirmExpected = s.live
           s.write.confirmThemeGen = s.themeGen
+          s.write.confirmDirty = false
           return result(s, null, false, { confirmId: cidEcho2 })
         }
+        s.write.confirmDirty = true
         return result(s, null, false)
       }
       if (decoded.live === s.write.drain.expected) {
@@ -436,6 +459,7 @@ function transition(old, event, payload) {
         s.write.confirmKind = null
         s.write.confirmExpected = null
         s.write.confirmThemeGen = 0
+        s.write.confirmDirty = false
         s.live = decoded.live
         return reconcile(s, false)
       }
@@ -445,6 +469,7 @@ function transition(old, event, payload) {
       s.write.confirmKind = null
       s.write.confirmExpected = null
       s.write.confirmThemeGen = 0
+      s.write.confirmDirty = false
     }
 
     var prevLive = s.live
@@ -552,10 +577,12 @@ function transition(old, event, payload) {
     var confKind = s.write.confirmKind
     var confExpected = s.write.confirmExpected
     var confThemeGen = s.write.confirmThemeGen
+    var wasDirty = s.write.confirmDirty
     s.write.pendingConfirmId = 0
     s.write.confirmKind = null
     s.write.confirmExpected = null
     s.write.confirmThemeGen = 0
+    s.write.confirmDirty = false
 
     if (cp.ok === false) {
       return result(s, null, false)
@@ -581,6 +608,14 @@ function transition(old, event, payload) {
           s.write.drain.expected = s.live
         }
       }
+      if (wasDirty && s.write.drain !== null) {
+        var cidNextR = s.write.nextId++
+        s.write.pendingConfirmId = cidNextR
+        s.write.confirmKind = "echoOrManual"
+        s.write.confirmExpected = s.live
+        s.write.confirmThemeGen = s.themeGen
+        return result(s, null, false, { confirmId: cidNextR })
+      }
       return result(s, null, false)
     }
 
@@ -599,6 +634,14 @@ function transition(old, event, payload) {
         }
         return reconcile(s, false)
       }
+      if (wasDirty && s.write.drain !== null) {
+        var cidNextE = s.write.nextId++
+        s.write.pendingConfirmId = cidNextE
+        s.write.confirmKind = "echoOrManual"
+        s.write.confirmExpected = s.live
+        s.write.confirmThemeGen = s.themeGen
+        return result(s, null, false, { confirmId: cidNextE })
+      }
       return result(s, null, false)
     }
 
@@ -610,6 +653,13 @@ function transition(old, event, payload) {
       }
       if (s.qmlLive === s.live) {
         s.write.drain = null
+      } else if (wasDirty && s.write.drain !== null) {
+        var cidNextA = s.write.nextId++
+        s.write.pendingConfirmId = cidNextA
+        s.write.confirmKind = "echoOrManual"
+        s.write.confirmExpected = s.live
+        s.write.confirmThemeGen = s.themeGen
+        return result(s, null, false, { confirmId: cidNextA })
       }
       return reconcile(s, false)
     }

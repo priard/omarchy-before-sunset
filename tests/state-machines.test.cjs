@@ -388,6 +388,29 @@ function bootReady(opts) {
   assert.equal(rH.state.live, 'none');
   assert.equal(rH.state.memory.day, 'none');
 
+  // Case I: A second ambiguous live notification arriving while a confirmation read is already in flight
+  // marks confirmDirty so the reducer queues a follow-up echoOrManual read instead of dropping the update.
+  let rI = bootReady({ theme: 'day', barConfig: { background: 'none' } });
+  rI = stepBar(rI.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rI = stepBar(rI.state, 'writeFinished', { id: rI.writeEffect.id, ok: true, barConfig: { background: 'none' } });
+  const cI1 = rI.confirmId;
+  assert(cI1 > 0);
+  rI = stepBar(rI.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(rI.confirmId, 0);
+  rI = stepBar(rI.state, 'writeConfirmed', { confirmId: cI1, barConfig: { background: 'glassy' } });
+  const cI2 = rI.confirmId;
+  assert(cI2 > cI1);
+  rI = stepBar(rI.state, 'writeConfirmed', { confirmId: cI2, barConfig: { background: 'none' } });
+  assert.equal(rI.persistMemory, true);
+  assert.equal(rI.state.live, 'none');
+  assert.equal(rI.state.memory.day, 'none');
+
+  // parseShellBarConfig rejects empty strings, invalid JSON, arrays, and non-object bar blocks.
+  for (const badText of ['', '   \n', '{not json', '[]', 'null', '{"bar":[]}', '{"bar":"glassy"}', '{"bar":null}']) {
+    assert.equal(bar.parseShellBarConfig(badText), null);
+  }
+  assert.deepEqual(clonePlain(bar.parseShellBarConfig('{"bar":{"background":"glassy"}}')), { background: 'glassy' });
+
   // Restore Glassy for remaining checks, then verify unchanged memory/wallpaper do not retry failed Glassy.
   r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
   r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: false, barConfig: { background: 'none' } });

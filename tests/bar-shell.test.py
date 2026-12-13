@@ -174,6 +174,153 @@ class BarShellIntegrationTests(unittest.TestCase):
                 },
             )
 
+    def test_service_qml_malformed_confirmation_preserves_preference_and_releases_pending_id(self):
+        if shutil.which("quickshell") is None:
+            self.skipTest("quickshell is not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp) / "home"
+            xdg = pathlib.Path(tmp) / "xdg"
+            bindir = pathlib.Path(tmp) / "bin"
+            (home / ".config/omarchy").mkdir(parents=True)
+            (home / ".local/state/omarchy/current").mkdir(parents=True)
+            (home / ".local/state/omarchy/settings").mkdir(parents=True)
+            xdg.mkdir()
+            bindir.mkdir()
+
+            bg = home / "bg.png"
+            bg.write_bytes(b"\x89PNG\r\n\x1a\n")
+            (home / ".local/state/omarchy/current/background").symlink_to(bg)
+            (home / ".local/state/omarchy/current/theme.name").write_text("catppuccin-latte\n")
+            shell_json = home / ".config/omarchy/shell.json"
+            shell_json.write_text('{"bar":{"background":"none"}}')
+
+            fake_bar = bindir / "omarchy-bar"
+            fake_bar.write_text(
+                "#!/bin/bash\n"
+                'if [ "${1:-}" = "--help" ]; then\n'
+                "  echo 'Usage: omarchy bar <command>'\n"
+                "  echo '  background [opaque|glassy|none]'\n"
+                "  exit 0\n"
+                "fi\n"
+                'if [ "${1:-}" = "background" ]; then\n'
+                f'  printf \'{{"bar":{{"background":"%s"}}}}\' "$2" > "{shell_json}"\n'
+                "fi\n"
+                "exit 0\n"
+            )
+            fake_bar.chmod(0o755)
+
+            harness = pathlib.Path(tmp) / "confirm_harness.qml"
+            harness.write_text(
+                f'''import QtQuick
+import Quickshell
+import Quickshell.Io
+import "{ROOT.as_uri()}" as BS
+
+ShellRoot {{
+  id: harnessRoot
+  property var afterMalformed: null
+  property var afterRecovery: null
+
+  BS.Service {{
+    id: svc
+    shell: ({{
+      shellConfig: ({{ bar: ({{ background: "none" }}) }}),
+      mutateShellConfig: function(fn) {{ return false }}
+    }})
+    Component.onCompleted: svc.probeBackground()
+  }}
+
+  Process {{
+    id: writeMalformed
+    command: ["bash", "-c", "printf '%s' '{{\\"bar\\":[]}}' > '{shell_json}'"]
+    onExited: svc.pushLiveBarState()
+  }}
+
+  Process {{
+    id: writeValidClear
+    command: ["bash", "-c", "printf '%s' '{{\\"bar\\":{{\\"background\\":\\"none\\"}}}}' > '{shell_json}'"]
+    onExited: svc.pushLiveBarState()
+  }}
+
+  Timer {{
+    interval: 350
+    running: true
+    onTriggered: svc.rememberBarBackground("catppuccin-latte", "glassy")
+  }}
+
+  Timer {{
+    interval: 650
+    running: true
+    onTriggered: writeMalformed.running = true
+  }}
+
+  Timer {{
+    interval: 900
+    running: true
+    onTriggered: {{
+      harnessRoot.afterMalformed = {{
+        remembered: svc.rememberedBarBackground("catppuccin-latte"),
+        pendingConfirmId: svc.barState.write.pendingConfirmId,
+        barBg: svc.barBackground
+      }}
+      writeValidClear.running = true
+    }}
+  }}
+
+  Timer {{
+    interval: 1150
+    running: true
+    onTriggered: {{
+      harnessRoot.afterRecovery = {{
+        remembered: svc.rememberedBarBackground("catppuccin-latte"),
+        pendingConfirmId: svc.barState.write.pendingConfirmId,
+        barBg: svc.barBackground
+      }}
+      console.log("CONFIRM_RESULT:" + JSON.stringify({{
+        afterMalformed: harnessRoot.afterMalformed,
+        afterRecovery: harnessRoot.afterRecovery
+      }}))
+      Qt.quit()
+    }}
+  }}
+}}
+'''
+            )
+            env = dict(
+                os.environ,
+                HOME=str(home),
+                XDG_RUNTIME_DIR=str(xdg),
+                QT_QPA_PLATFORM="offscreen",
+                PATH=f"{bindir}:{os.environ.get('PATH', '')}",
+            )
+            res = subprocess.run(
+                ["timeout", "5", "quickshell", "-p", str(harness)],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, msg=f"stderr={res.stderr}\nstdout={res.stdout}")
+            self.assertNotIn("ReferenceError", res.stderr + res.stdout)
+            lines = [line for line in res.stdout.splitlines() if "CONFIRM_RESULT:" in line]
+            self.assertEqual(len(lines), 1, msg=f"Missing CONFIRM_RESULT in:\n{res.stdout}")
+            payload = json.loads(lines[0].split("CONFIRM_RESULT:", 1)[1])
+            self.assertEqual(
+                payload,
+                {
+                    "afterMalformed": {
+                        "remembered": "glassy",
+                        "pendingConfirmId": 0,
+                        "barBg": "glassy",
+                    },
+                    "afterRecovery": {
+                        "remembered": "none",
+                        "pendingConfirmId": 0,
+                        "barBg": "none",
+                    },
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
