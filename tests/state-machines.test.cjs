@@ -326,20 +326,67 @@ function bootReady(opts) {
   assert.equal(rE.state.live, 'glassy');
   assert.equal(rE.state.memory.day, 'glassy');
 
-  // Conversely, when delayed Glassy echo arrives while disk is still Clear, echoOrManual keeps Clear.
+  // Conversely, when user selects Clear in plugin and delayed Glassy echo arrives while disk is still Clear,
+  // echoOrManual keeps Clear in memory as well as live.
   rE = stepBar(rE.state, 'userSlot', { slug: 'day', value: 'none' });
   rE = stepBar(rE.state, 'writeFinished', { id: rE.writeEffect.id, ok: true, barConfig: { background: 'none' } });
   rE = stepBar(rE.state, 'userSlot', { slug: 'day', value: 'glassy' });
   rE = stepBar(rE.state, 'writeFinished', { id: rE.writeEffect.id, ok: false, barConfig: { background: 'none' } });
   rE = stepBar(rE.state, 'writeConfirmed', { confirmId: rE.confirmId, barConfig: { background: 'none' } });
+  rE = stepBar(rE.state, 'userSlot', { slug: 'day', value: 'none' });
+  assert.equal(rE.state.memory.day, 'none');
   rE = stepBar(rE.state, 'live', { barConfig: { background: 'glassy' } });
   assert(rE.confirmId > 0);
   rE = stepBar(rE.state, 'writeConfirmed', { confirmId: rE.confirmId, barConfig: { background: 'none' } });
   assert.equal(rE.persistMemory, false);
   assert.equal(rE.state.live, 'none');
-  assert.equal(rE.state.memory.day, 'glassy');
+  assert.equal(rE.state.memory.day, 'none');
   rE = stepBar(rE.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(rE.state.memory.day, 'none');
+
+  // Case F: Failed confirmation read (ok: false) releases pendingConfirmId so subsequent manual
+  // notifications retry confirmation and are not permanently suppressed.
+  rE = stepBar(rE.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rE = stepBar(rE.state, 'writeFinished', { id: rE.writeEffect.id, ok: false, barConfig: { background: 'none' } });
+  rE = stepBar(rE.state, 'writeConfirmed', { confirmId: rE.confirmId, barConfig: { background: 'none' } });
+  rE = stepBar(rE.state, 'userSlot', { slug: 'day', value: 'none' });
+  rE = stepBar(rE.state, 'live', { barConfig: { background: 'glassy' } });
+  assert(rE.confirmId > 0);
+  rE = stepBar(rE.state, 'writeConfirmed', { confirmId: rE.confirmId, ok: false });
+  assert.equal(rE.persistMemory, false);
+  rE = stepBar(rE.state, 'live', { barConfig: { background: 'glassy' } });
+  assert(rE.confirmId > 0);
+  rE = stepBar(rE.state, 'writeConfirmed', { confirmId: rE.confirmId, barConfig: { background: 'glassy' } });
+  assert.equal(rE.persistMemory, true);
+  assert.equal(rE.state.live, 'glassy');
   assert.equal(rE.state.memory.day, 'glassy');
+
+  // Case G: Stale echoOrManual confirmation from Day arriving after switching to Night must NOT
+  // overwrite Night's preference.
+  let rG = bootReady({ theme: 'day', barConfig: { background: 'none' } });
+  rG = stepBar(rG.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rG = stepBar(rG.state, 'writeFinished', { id: rG.writeEffect.id, ok: false, barConfig: { background: 'none' } });
+  rG = stepBar(rG.state, 'writeConfirmed', { confirmId: rG.confirmId, barConfig: { background: 'none' } });
+  rG = stepBar(rG.state, 'live', { barConfig: { background: 'glassy' } });
+  const dayEchoConfirmId = rG.confirmId;
+  assert(dayEchoConfirmId > 0);
+  rG = stepBar(rG.state, 'theme', 'night');
+  rG = stepBar(rG.state, 'wallpaper', { gen: rG.state.themeGen, renderable: true, fileId: 'night-bg', switching: false });
+  rG = stepBar(rG.state, 'writeConfirmed', { confirmId: dayEchoConfirmId, barConfig: { background: 'glassy' } });
+  assert.equal(rG.state.memory.night, undefined);
+
+  // Case H: Successful apply followed by disk confirmation, then immediate manual reversion to Clear
+  // before QML ever reports Glassy: disambiguates via echoOrManual and records Clear.
+  let rH = bootReady({ theme: 'day', barConfig: { background: 'none' } });
+  rH = stepBar(rH.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  rH = stepBar(rH.state, 'writeFinished', { id: rH.writeEffect.id, ok: true, barConfig: { background: 'none' } });
+  rH = stepBar(rH.state, 'writeConfirmed', { confirmId: rH.confirmId, barConfig: { background: 'glassy' } });
+  rH = stepBar(rH.state, 'live', { barConfig: { background: 'none' } });
+  assert(rH.confirmId > 0);
+  rH = stepBar(rH.state, 'writeConfirmed', { confirmId: rH.confirmId, barConfig: { background: 'none' } });
+  assert.equal(rH.persistMemory, true);
+  assert.equal(rH.state.live, 'none');
+  assert.equal(rH.state.memory.day, 'none');
 
   // Restore Glassy for remaining checks, then verify unchanged memory/wallpaper do not retry failed Glassy.
   r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });

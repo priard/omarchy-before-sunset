@@ -1633,26 +1633,49 @@ Item {
         root.startConfirmRead(nextCid)
         return
       }
-      if (cid <= 0) return
       var data
       try {
         data = JSON.parse(String(text() || "{}"))
       } catch (e) {
+        if (cid > 0) {
+          root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+            confirmId: cid,
+            ok: false
+          }))
+        }
         return
       }
-      if (!data || typeof data !== "object" || Array.isArray(data)) return
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        if (cid > 0) {
+          root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+            confirmId: cid,
+            ok: false
+          }))
+        }
+        return
+      }
+      if (cid <= 0) return
       root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
         confirmId: cid,
+        ok: true,
         barConfig: data.bar && typeof data.bar === "object" ? data.bar : ({})
       }))
     }
     onLoadFailed: {
+      var cid = root.loadingConfirmId
       root.loadingConfirmId = 0
       root.confirmReadRunning = false
       if (root.queuedConfirmId > 0) {
         var nextCid = root.queuedConfirmId
         root.queuedConfirmId = 0
         root.startConfirmRead(nextCid)
+        return
+      }
+      if (cid > 0) {
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+          confirmId: cid,
+          ok: false
+        }))
       }
     }
   }

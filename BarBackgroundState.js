@@ -116,6 +116,7 @@ function initial() {
       pendingConfirmId: 0,
       confirmKind: null,
       confirmExpected: null,
+      confirmThemeGen: 0,
       drain: null,
       failedTarget: null
     }
@@ -156,6 +157,7 @@ function cloneState(old) {
       pendingConfirmId: old.write.pendingConfirmId,
       confirmKind: old.write.confirmKind,
       confirmExpected: old.write.confirmExpected,
+      confirmThemeGen: old.write.confirmThemeGen,
       drain: old.write.drain
         ? {
             expected: old.write.drain.expected,
@@ -238,6 +240,7 @@ function reconcile(old, memoryChanged, extras) {
   s.write.pendingConfirmId = 0
   s.write.confirmKind = null
   s.write.confirmExpected = null
+  s.write.confirmThemeGen = 0
   s.write.drain = null
   s.write.failedTarget = null
   return result(s, { id: id, target: want }, persist, extras)
@@ -407,16 +410,18 @@ function transition(old, event, payload) {
           s.write.pendingConfirmId = cidEcho
           s.write.confirmKind = "echoOrManual"
           s.write.confirmExpected = s.live
+          s.write.confirmThemeGen = s.themeGen
           return result(s, null, false, { confirmId: cidEcho })
         }
         return result(s, null, false)
       }
       if (s.write.drain.ignore.indexOf(decoded.live) >= 0) {
-        if (s.write.pendingConfirmId === 0 && s.write.drain.kind === "rollback") {
+        if (s.write.pendingConfirmId === 0) {
           var cidEcho2 = s.write.nextId++
           s.write.pendingConfirmId = cidEcho2
           s.write.confirmKind = "echoOrManual"
           s.write.confirmExpected = s.live
+          s.write.confirmThemeGen = s.themeGen
           return result(s, null, false, { confirmId: cidEcho2 })
         }
         return result(s, null, false)
@@ -430,6 +435,7 @@ function transition(old, event, payload) {
         s.write.pendingConfirmId = 0
         s.write.confirmKind = null
         s.write.confirmExpected = null
+        s.write.confirmThemeGen = 0
         s.live = decoded.live
         return reconcile(s, false)
       }
@@ -438,6 +444,7 @@ function transition(old, event, payload) {
       s.write.pendingConfirmId = 0
       s.write.confirmKind = null
       s.write.confirmExpected = null
+      s.write.confirmThemeGen = 0
     }
 
     var prevLive = s.live
@@ -493,12 +500,14 @@ function transition(old, event, payload) {
         s.write.pendingConfirmId = cidFail
         s.write.confirmKind = "rollback"
         s.write.confirmExpected = finished.prevLive
+        s.write.confirmThemeGen = s.themeGen
         armDrain(s, finished.prevLive, ignoreSet.concat([finished.target]), "rollback", transientUnseen ? finished.target : null)
         return result(s, null, false, { confirmId: cidFail })
       }
       s.write.pendingConfirmId = 0
       s.write.confirmKind = null
       s.write.confirmExpected = null
+      s.write.confirmThemeGen = 0
       s.write.drain = null
       return result(s, null, false)
     }
@@ -511,6 +520,7 @@ function transition(old, event, payload) {
       s.write.pendingConfirmId = 0
       s.write.confirmKind = null
       s.write.confirmExpected = null
+      s.write.confirmThemeGen = 0
       s.write.drain = null
       return reconcile(s, false)
     }
@@ -520,6 +530,7 @@ function transition(old, event, payload) {
       s.write.pendingConfirmId = cidApply
       s.write.confirmKind = "apply"
       s.write.confirmExpected = finished.target
+      s.write.confirmThemeGen = s.themeGen
       armDrain(s, finished.target, ignoreSet, "apply", null)
       return result(s, null, false, { confirmId: cidApply })
     }
@@ -527,6 +538,7 @@ function transition(old, event, payload) {
     s.write.pendingConfirmId = 0
     s.write.confirmKind = null
     s.write.confirmExpected = null
+    s.write.confirmThemeGen = 0
     s.write.drain = null
     return reconcile(s, false)
   }
@@ -539,9 +551,15 @@ function transition(old, event, payload) {
 
     var confKind = s.write.confirmKind
     var confExpected = s.write.confirmExpected
+    var confThemeGen = s.write.confirmThemeGen
     s.write.pendingConfirmId = 0
     s.write.confirmKind = null
     s.write.confirmExpected = null
+    s.write.confirmThemeGen = 0
+
+    if (cp.ok === false) {
+      return result(s, null, false)
+    }
 
     var confRaw = extractRawConfig(cp)
     var confDecoded = decodeBarConfig(confRaw, s.capability)
@@ -567,9 +585,12 @@ function transition(old, event, payload) {
     }
 
     if (confKind === "echoOrManual") {
+      if (confThemeGen !== s.themeGen) {
+        // Theme changed while confirmation read was in flight; never attribute to the new theme.
+        s.write.drain = null
+        return reconcile(s, false)
+      }
       if (s.live !== confExpected) {
-        // Disk changed to a new value (e.g. manual change after a failed write that
-        // never sent a transient): clear drain and record the user's preference.
         s.write.drain = null
         if (s.theme !== "" && s.wallpaper.ready && s.wallpaper.renderable) {
           var rec = recordPreference(s, s.theme, s.live)
@@ -578,7 +599,6 @@ function transition(old, event, payload) {
         }
         return reconcile(s, false)
       }
-      // Disk still equals confExpected: the earlier live notification was a delayed echo.
       return result(s, null, false)
     }
 
