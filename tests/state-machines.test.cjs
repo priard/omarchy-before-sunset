@@ -631,6 +631,31 @@ function bootReady(opts) {
   assert.equal(rT2.state.memory.night, 'opaque');
   assert.equal(rT2.writeEffect && rT2.writeEffect.target, 'opaque');
 
+  // Once the first rollback confirmation authoritatively establishes Opaque on disk, a subsequent
+  // manual live(Clear) under Night is genuine and must persist Clear (even if follow-up arrives later).
+  let rT3 = bootReady({
+    theme: 'day',
+    memory: { status: 'ready', data: { night: 'opaque' } },
+    barConfig: { background: 'opaque' }
+  });
+  rT3 = stepBar(rT3.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const wT3 = rT3.writeEffect.id;
+  rT3 = stepBar(rT3.state, 'theme', 'night');
+  rT3 = stepBar(rT3.state, 'wallpaper', { gen: rT3.state.themeGen, renderable: true, fileId: 'night-bg', switching: false });
+  rT3 = stepBar(rT3.state, 'writeFinished', { id: wT3, ok: false, barConfig: { background: 'opaque' } });
+  const cT3a = rT3.confirmId;
+  rT3 = stepBar(rT3.state, 'live', { barConfig: { background: 'glassy' } });
+  rT3 = stepBar(rT3.state, 'writeConfirmed', { confirmId: cT3a, barConfig: { background: 'opaque' } });
+  const cT3b = rT3.confirmId;
+  assert(cT3b > cT3a);
+  rT3 = stepBar(rT3.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(rT3.persistMemory, true);
+  assert.equal(rT3.state.memory.night, 'none');
+  assert.equal(rT3.writeEffect, null);
+  rT3 = stepBar(rT3.state, 'writeConfirmed', { confirmId: cT3b, barConfig: { background: 'none' } });
+  assert.equal(rT3.state.memory.night, 'none');
+  assert.equal(rT3.writeEffect, null);
+
   // Case U: Night wants Glassy (matching in-flight Day Glassy, so queued === null) after transient
   // Glassy -> Clear notifications were already seen. Day's write failure must neither set failedTarget
   // nor skip early failure reconciliation for Night.

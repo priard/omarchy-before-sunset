@@ -474,7 +474,8 @@ function transition(old, event, payload) {
         s.live = decoded.live
         return reconcile(s, false)
       }
-      if (s.write.pendingConfirmId !== 0 && s.write.confirmThemeGen !== s.themeGen) {
+      if (s.write.pendingConfirmId !== 0 && s.write.confirmThemeGen !== s.themeGen
+          && s.write.confirmKind === "rollback") {
         s.write.confirmDirty = true
         return result(s, null, false)
       }
