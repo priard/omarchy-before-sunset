@@ -3,6 +3,7 @@ import QtQuick.Window
 import Quickshell.Io
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "Sun.js" as Sun
 import "Sky.js" as Sky
 
@@ -331,7 +332,7 @@ Panel {
   // font glyph that every other widget could be wearing.
   readonly property var barPixels: side === "day" ? Sky.PIXEL_SUN : Sky.PIXEL_MOON
 
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(fg, 1.4)
   readonly property string face: bar ? bar.fontFamily : Style.font.family
 
@@ -583,8 +584,12 @@ Panel {
 
   // ----------------------------------------------------------- lifecycle
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  // Panel gets its bar geometry from the button. Reserve one icon slot
+  // along the bar and the full bar thickness across it.
+  readonly property bool vertical: button.vertical
+  readonly property int barSize: button.barSize
+  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+  implicitHeight: root.vertical ? button.implicitHeight : root.barSize
 
   Component.onCompleted: resolveService()
   onBarChanged: resolveService()
@@ -703,7 +708,8 @@ Panel {
       // The window's ratio, not the screen's: under fractional scaling the
       // screen reports 2 where the bar is really drawn at 1.5.
       readonly property real ratio: Window.window && Window.window.devicePixelRatio > 0 ? Window.window.devicePixelRatio : 1
-      readonly property real cell: Math.max(1, Math.floor(Style.bar.iconSize * ratio / Sky.PIXELS)) / ratio
+      readonly property real availableSize: Math.min(Style.bar.iconSize, root.barSize)
+      readonly property real cell: Math.max(1, Math.floor(availableSize * ratio / Sky.PIXELS)) / ratio
       readonly property real inset: Math.round((Style.bar.iconSize - cell * Sky.PIXELS) / 2 * ratio) / ratio
       width: Style.bar.iconSize
       height: Style.bar.iconSize
