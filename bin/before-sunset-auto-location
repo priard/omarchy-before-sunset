@@ -6,6 +6,7 @@
 # Only run when autoLocation is on: the request shows the public IP address to
 # geo.omarchy.org. A valid answer is cached in ~/.cache/before-sunset/location.json
 # so a failed lookup (offline, captive portal) still has the last good place.
+# With --cached it only reads that file, and asks nobody.
 #
 # Everything that comes back is input: the body is capped while it streams, and
 # the cache is read through one descriptor that refuses symlinks, FIFOs, other
@@ -152,7 +153,7 @@ def write_cache(dirfd, location):
 
 
 def main():
-    location = fetch()
+    location = None if "--cached" in sys.argv[1:] else fetch()
     fresh = location is not None
 
     # The cache is a convenience: any trouble with it costs the offline
