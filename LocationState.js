@@ -1,6 +1,7 @@
 // Pure transition function; delays are one-shot, never a periodic location poll.
+// `settled` turns true, for good, once a lookup has ended in an answer that counts.
 function initial() {
-  return { enabled: false, phase: "disabled", dirty: false, failures: 0, delay: 0 }
+  return { enabled: false, phase: "disabled", dirty: false, failures: 0, delay: 0, settled: false }
 }
 function transition(old, event) {
   var s = Object.assign({}, old)
@@ -23,6 +24,7 @@ function transition(old, event) {
     return s
   }
   if ((event === "success" || event === "failure") && s.phase === "lookup") {
+    if (s.enabled && !s.dirty) s.settled = true
     if (!s.enabled) s.phase = "disabled"
     else if (s.dirty) { s.phase = "waiting"; s.delay = 10000 }
     else if (event === "success") { s.phase = "idle"; s.failures = 0 }

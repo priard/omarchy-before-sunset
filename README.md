@@ -262,7 +262,8 @@ Detection asks `https://geo.omarchy.org/`, the same service Omarchy's weather
 panel uses to place the machine. The request carries nothing but your public
 IP address, which is what the answer is worked out from: a city and its
 coordinates. The last good answer is kept in `~/.cache/before-sunset/location.json`,
-so a lookup that fails (offline, a captive portal) still has a place to use.
+so a lookup that fails (offline, a captive portal) still has a place to use, and
+the right theme is on screen at startup without waiting for the network.
 The plugin's own setting and the shared weather location always win over it.
 
 A lookup runs ten seconds after the shell starts, after a resume, and when the

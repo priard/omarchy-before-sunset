@@ -30,9 +30,9 @@ class Helper(unittest.TestCase):
         fake.chmod(0o755)
         self.m.CURL = str(fake)
 
-    def run_helper(self):
+    def run_helper(self, *args):
         out = []
-        self.m.sys = types.SimpleNamespace(stdout=types.SimpleNamespace(write=out.append))
+        self.m.sys = types.SimpleNamespace(argv=[str(SCRIPT), *args], stdout=types.SimpleNamespace(write=out.append))
         self.m.main()
         return json.loads(''.join(out))
 
@@ -55,6 +55,13 @@ class Helper(unittest.TestCase):
             self.curl(body, status)
             self.assertEqual(self.run_helper(), {'fresh': False, 'location': first['location']})
         self.assertEqual([p.name for p in self.cache.parent.iterdir()], ['location.json'])
+
+    def test_cached_only_never_asks(self):
+        self.curl('{"latitude":1,"longitude":2}')
+        self.assertEqual(self.run_helper('--cached'), {'fresh': False, 'location': None})
+        saved = self.run_helper()['location']
+        self.curl('{"latitude":3,"longitude":4}')
+        self.assertEqual(self.run_helper('--cached'), {'fresh': False, 'location': saved})
 
     def test_oversized_body_rejected(self):
         self.curl('{"latitude":1,"longitude":2,"name":"' + 'x' * 5000 + '"}')

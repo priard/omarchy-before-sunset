@@ -26,8 +26,10 @@ s=m.transition(s,'request');
 assert(s.dirty); // change during lookup must survive until completion
 s=m.transition(s,'success');
 assert.equal(s.phase,'waiting');
+assert(!s.settled); // a discarded answer settles nothing
 for(let i=0;i<4;i++) { s=m.transition(s,'start'); s=m.transition(s,'failure'); }
 assert.equal(s.phase,'exhausted');
+assert(s.settled); // a failure does, so fixed hours can take over
 s=m.transition(s,'request'); assert.equal(s.phase,'waiting');
 s=m.transition(s,'start'); s=m.transition(s,'disable'); s=m.transition(s,'enable');
 assert(s.dirty); // re-enable must not accept the pre-disable response
