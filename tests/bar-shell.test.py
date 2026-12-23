@@ -539,5 +539,181 @@ ShellRoot {{
             )
 
 
+FAKE_BAR = r"""#!/bin/bash
+if [ "${1:-}" = "--help" ]; then
+  echo 'Usage: omarchy bar <command>'
+  echo '  background [opaque|glassy|none]'
+elif [ "${1:-}" = "background" ]; then
+  sleep 0.13
+  printf '{"bar":{"background":"%s"}}' "$2" > "$HOME/.config/omarchy/shell.json"
+fi
+"""
+
+COUNTING_FLOCK = r"""#!/bin/bash
+echo "$EPOCHREALTIME" >> "$HOME/probes"
+exec /usr/bin/flock "$@"
+"""
+
+# Whether Qt can decode HEIC depends on the machine, so decide it by name.
+HEIC_UNDECODABLE = r"""#!/bin/bash
+"$(dirname "$0")/real-bg-state" | jq 'if (.file // "") | endswith(".heic") then .renderable = false else . end'
+"""
+
+
+@unittest.skipIf(shutil.which("quickshell") is None, "quickshell is not installed")
+class ReviewRegressionTests(unittest.TestCase):
+    """Runs Service.qml offscreen; `steps` are (ms, QML statement) pairs."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+        self.home = self.tmp / "home"
+        self.current = self.home / ".local/state/omarchy/current"
+        self.memory = self.home / ".local/state/omarchy/settings/before-sunset.json"
+        self.shell_json = self.home / ".config/omarchy/shell.json"
+        for directory in (self.current, self.memory.parent, self.shell_json.parent):
+            directory.mkdir(parents=True)
+        for name in ("xdg", "bin"):
+            (self.tmp / name).mkdir()
+        self.script(self.tmp / "bin/omarchy-bar", FAKE_BAR)
+        for image in ("bg.png", "next.png", "bad.heic"):
+            (self.home / image).write_bytes(b"\x89PNG\r\n\x1a\n")
+        self.wallpaper("bg.png")
+        (self.current / "theme.name").write_text("day\n")
+
+    def script(self, path, text):
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def wallpaper(self, name):
+        (self.current / "background").symlink_to(self.home / name)
+
+    def link(self, name):
+        return f"ln -sfn '{self.home / name}' '{self.current}/background'"
+
+    def run_steps(self, background, steps, wait_ms, plugin=ROOT):
+        self.shell_json.write_text(json.dumps({"bar": {"background": background}}))
+        timers = "\n".join(
+            f"  Timer {{ interval: {ms}; running: true; onTriggered: {{ {statement} }} }}"
+            for ms, statement in steps
+        )
+        harness = self.tmp / "harness.qml"
+        harness.write_text(
+            f"""import QtQuick
+import Quickshell
+import Quickshell.Io
+import "{plugin.as_uri()}" as BS
+
+ShellRoot {{
+  id: harness
+  property var bar: ({{ background: "{background}" }})
+  function sh(script) {{ Quickshell.execDetached(["bash", "-c", script]) }}
+  BS.Service {{
+    id: svc
+    shell: ({{ shellConfig: ({{ bar: harness.bar }}), mutateShellConfig: function(fn) {{ return false }} }})
+    Component.onCompleted: svc.probeBackground()
+  }}
+{timers}
+  Timer {{ interval: {wait_ms}; running: true; onTriggered: Qt.quit() }}
+}}
+"""
+        )
+        env = dict(
+            os.environ,
+            HOME=str(self.home),
+            XDG_RUNTIME_DIR=str(self.tmp / "xdg"),
+            QT_QPA_PLATFORM="offscreen",
+            PATH=f"{self.tmp / 'bin'}:{os.environ.get('PATH', '')}",
+        )
+        res = subprocess.run(
+            ["timeout", "8", "quickshell", "-p", str(harness)], env=env, capture_output=True, text=True
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr + res.stdout)
+        self.assertNotRegex(res.stderr + res.stdout, "ReferenceError|TypeError")
+
+    def saved(self):
+        return json.loads(self.memory.read_text())
+
+    def disk_bar(self):
+        return json.loads(self.shell_json.read_text())["bar"]["background"]
+
+    def test_recovered_glassy_wins_over_fallback_captured_during_failed_read(self):
+        plugin = self.tmp / "plugin"
+        shutil.copytree(ROOT, plugin, ignore=shutil.ignore_patterns(".git", "docs"))
+        (plugin / "bin/before-sunset-bg-state").rename(plugin / "bin/real-bg-state")
+        self.script(plugin / "bin/before-sunset-bg-state", HEIC_UNDECODABLE)
+        (self.current / "background").unlink()
+        self.wallpaper("bad.heic")
+        self.memory.write_text("")
+        recovered = self.tmp / "recovered.json"
+        recovered.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "backgrounds": {"day": "bad.heic"},
+                    "transparency": {"day": "glassy", "night": True},
+                }
+            )
+        )
+        failed = self.tmp / "read-failed"
+        self.run_steps(
+            "opaque",
+            [
+                (450, f"if (svc.barState.memoryState === 'failed') harness.sh(\"touch '{failed}'\")"),
+                (500, f"harness.sh(\"cat '{recovered}' > '{self.memory}'\")"),
+                (1000, f'harness.sh("{self.link("bg.png")}")'),
+            ],
+            1700,
+            plugin,
+        )
+        self.assertTrue(failed.exists(), "the first memory read was expected to fail")
+        self.assertEqual(self.saved()["transparency"]["day"], "glassy")
+        self.assertEqual(self.disk_bar(), "glassy")
+
+    def test_late_glassy_notification_keeps_quick_return_to_clear(self):
+        self.run_steps(
+            "none",
+            [
+                (400, 'svc.rememberBarBackground("day", "glassy")'),
+                (435, 'svc.rememberBarBackground("day", "none")'),
+                (1100, 'harness.bar = ({ background: "glassy" })'),
+            ],
+            1500,
+        )
+        self.assertEqual(self.disk_bar(), "none")
+        self.assertEqual(self.saved()["transparency"]["day"], "none")
+
+    def test_refused_theme_name_stops_probing_and_a_valid_switch_resumes(self):
+        self.script(self.tmp / "bin/flock", COUNTING_FLOCK)
+        rejected_at = 500
+        self.run_steps(
+            "none",
+            [
+                (rejected_at, f"harness.sh(\"echo Łódź > '{self.current}/theme.name'; {self.link('next.png')}\")"),
+                (1500, 'harness.sh("touch $HOME/quiet-from")'),
+                (2500, "harness.sh(\"touch $HOME/quiet-to; echo night > '%s/theme.name'; %s\")"
+                 % (self.current, self.link("bg.png"))),
+            ],
+            3100,
+        )
+        start, end = ((self.home / name).stat().st_mtime for name in ("quiet-from", "quiet-to"))
+        probes = [float(line) for line in (self.home / "probes").read_text().split()]
+        self.assertEqual([p for p in probes if start < p < end], [])
+        self.assertEqual(self.saved()["backgrounds"], {"day": "bg.png", "night": "bg.png"})
+
+    def test_returning_to_the_same_theme_after_a_refused_name_records_its_wallpaper(self):
+        self.run_steps(
+            "none",
+            [
+                (500, f"harness.sh(\"echo Łódź > '{self.current}/theme.name'\")"),
+                (900, f'harness.sh("{self.link("next.png")}")'),
+                (1300, f"harness.sh(\"echo day > '{self.current}/theme.name'\")"),
+            ],
+            1800,
+        )
+        self.assertEqual(self.saved()["backgrounds"], {"day": "next.png"})
+
+
 if __name__ == "__main__":
     unittest.main()

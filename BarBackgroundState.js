@@ -1,6 +1,10 @@
 // Pure functional core for per-theme bar background syncing ("none", "glassy", "opaque").
 // Legacy boolean preferences (true -> "none", false -> "opaque") are accepted on read.
 
+// At the service's 100 ms retry interval, about a second for theme.name to catch
+// up with the wallpaper. After that, only a fresh theme or file event probes again.
+var MAX_MISMATCH_RETRIES = 10
+
 function normalize(value) {
   if (value === true || value === "none") return "none"
   if (value === false || value === "opaque") return "opaque"
@@ -120,6 +124,23 @@ function parseShellBarConfig(rawText) {
   return data.bar ? cloneRawConfig(data.bar) : ({})
 }
 
+function includes(list, item) {
+  return list.indexOf(item) >= 0
+}
+
+// Values this service wrote whose notification QML had not delivered when the
+// next write replaced them. Nothing else ties a late notification to its write,
+// so a live value found here is checked against disk before it counts as manual.
+function rememberUnseen(s, values) {
+  for (var i = 0; i < values.length; i++) s.write.unseen = addUnique(s.write.unseen, values[i])
+}
+
+// Notifications arrive in write order, so once a value that no earlier write
+// also used is seen, nothing older is still on its way.
+function settleUnseen(s, value) {
+  if (!includes(s.write.unseen, value)) s.write.unseen = []
+}
+
 function clearConfirm(s) {
   s.write.pendingConfirmId = 0
   s.write.confirmKind = null
@@ -150,9 +171,13 @@ function initial() {
     capability: "unknown",
     capabilitySource: "none",
     wallpaper: { ready: false, renderable: true, gen: 0, fileId: "" },
+    mismatchRetries: 0,
     memoryState: "loading",
     memory: ({}),
+    // Choices made while the file could not be saved; they win over what a later read finds.
     dirtyMemory: ({}),
+    // Fallback captures made meanwhile; what a later read finds wins over them.
+    provisionalMemory: ({}),
     write: {
       nextId: 1,
       inFlight: null,
@@ -163,6 +188,7 @@ function initial() {
       confirmThemeGen: 0,
       confirmDirty: false,
       drain: null,
+      unseen: [],
       failedTarget: null
     }
   }
@@ -185,9 +211,11 @@ function cloneState(old) {
       gen: old.wallpaper.gen,
       fileId: old.wallpaper.fileId
     },
+    mismatchRetries: old.mismatchRetries,
     memoryState: old.memoryState,
     memory: Object.assign({}, old.memory),
     dirtyMemory: Object.assign({}, old.dirtyMemory),
+    provisionalMemory: Object.assign({}, old.provisionalMemory),
     write: {
       nextId: old.write.nextId,
       inFlight: old.write.inFlight
@@ -213,6 +241,7 @@ function cloneState(old) {
             kind: old.write.drain.kind
           }
         : null,
+      unseen: old.write.unseen.slice(),
       failedTarget: old.write.failedTarget
     }
   }
@@ -225,7 +254,9 @@ function canPersist(s) {
 function recordPreference(s, slug, val) {
   var changed = remembered(s.memory, slug) !== val
   if (changed) s.memory[slug] = val
-  if (changed && !canPersist(s)) s.dirtyMemory[slug] = val
+  // Even a choice equal to the in-memory value counts: that value may be a
+  // provisional capture, or differ from what the unreadable file holds.
+  if (!canPersist(s)) s.dirtyMemory[slug] = val
   return changed
 }
 
@@ -259,7 +290,7 @@ function reconcile(old, memoryChanged, extras) {
   // opaque, only once this theme's own wallpaper observation has settled.
   if (!s.wallpaper.renderable && remembered(s.memory, s.theme) === null) {
     s.memory[s.theme] = s.live
-    if (!canPersist(s)) s.dirtyMemory[s.theme] = s.live
+    if (!canPersist(s)) s.provisionalMemory[s.theme] = s.live
     memoryChanged = true
     persist = canPersist(s)
   }
@@ -282,6 +313,10 @@ function reconcile(old, memoryChanged, extras) {
   }
 
   var id = s.write.nextId++
+  if (s.write.drain !== null) {
+    rememberUnseen(s, s.write.drain.ignore)
+    if (s.qmlLive !== s.write.drain.expected) rememberUnseen(s, [s.write.drain.expected])
+  }
   s.write.inFlight = { id: id, target: want, prevLive: s.live, saw: [s.qmlLive], themeGen: s.themeGen }
   s.write.queued = null
   clearConfirm(s)
@@ -337,6 +372,7 @@ function transition(old, event, payload) {
       s.theme = nextTheme
       s.themeGen++
       s.wallpaper = { ready: false, renderable: true, gen: s.themeGen, fileId: "" }
+      s.mismatchRetries = 0
       s.write.failedTarget = null
     }
     return reconcile(s, false)
@@ -348,12 +384,22 @@ function transition(old, event, payload) {
     if (gen !== s.themeGen) {
       return result(s, null, false)
     }
+    // A probe that did not come from the retry timer answers a fresh event.
+    if (hasObj && payload.retried !== true) s.mismatchRetries = 0
     if (hasObj && payload.switching === true) {
+      s.mismatchRetries = 0
       return result(s, null, false, { retryWallpaperProbe: true })
+    }
+    // The service can never adopt this name, so asking again cannot help.
+    if (hasObj && payload.themeRejected === true) {
+      return result(s, null, false)
     }
     if (hasObj && payload.theme && String(payload.theme) !== s.theme) {
+      if (s.mismatchRetries >= MAX_MISMATCH_RETRIES) return result(s, null, false)
+      s.mismatchRetries++
       return result(s, null, false, { retryWallpaperProbe: true })
     }
+    s.mismatchRetries = 0
 
     var fileId = hasObj && payload.fileId !== undefined ? String(payload.fileId) : ""
     var renderable = hasObj ? payload.renderable === true : payload === true
@@ -400,14 +446,16 @@ function transition(old, event, payload) {
     var rawData = payload && typeof payload === "object" && payload.data !== undefined ? payload.data : payload
     if (status === "ready" || status === "missing") {
       var base = status === "ready" ? normalizeMemory(rawData) : ({})
-      var hadDirty = Object.keys(s.dirtyMemory).length > 0
-      var merged = Object.assign({}, base, s.dirtyMemory)
-      var changedFromPrior = !sameMemory(merged, s.memory)
-      s.memory = merged
+      var recovered = Object.assign({}, s.provisionalMemory, base, s.dirtyMemory)
+      var unsaved = Object.keys(s.dirtyMemory).length > 0
+        || Object.keys(s.provisionalMemory).some(function(slug) { return !(slug in base) })
+      var changedFromPrior = !sameMemory(recovered, s.memory)
+      s.memory = recovered
       s.dirtyMemory = ({})
+      s.provisionalMemory = ({})
       s.memoryState = status
       if (changedFromPrior) s.write.failedTarget = null
-      return reconcile(s, hadDirty)
+      return reconcile(s, unsaved)
     }
     s.memoryState = "failed"
     return result(s, null, false)
@@ -456,7 +504,8 @@ function transition(old, event, payload) {
         s.write.confirmDirty = true
         return result(s, null, false)
       }
-      if (s.write.drain.ignore.indexOf(decoded.live) >= 0) {
+      if (includes(s.write.drain.ignore, decoded.live)
+          || (decoded.live !== s.write.drain.expected && includes(s.write.unseen, decoded.live))) {
         if (s.write.pendingConfirmId === 0) {
           var cidEcho2 = startConfirm(s, "echoOrManual", s.live, s.themeGen)
           return result(s, null, false, { confirmId: cidEcho2 })
@@ -471,6 +520,7 @@ function transition(old, event, payload) {
         }
         s.write.drain = null
         clearConfirm(s)
+        settleUnseen(s, decoded.live)
         s.live = decoded.live
         return reconcile(s, false)
       }
@@ -482,6 +532,13 @@ function transition(old, event, payload) {
       // A distinct value that could not come from the previous write is a new manual change.
       s.write.drain = null
       clearConfirm(s)
+    } else if (s.baselineKnown && decoded.live !== s.live && includes(s.write.unseen, decoded.live)) {
+      if (s.write.pendingConfirmId === 0) {
+        var cidUnseen = startConfirm(s, "echoOrManual", s.live, s.themeGen)
+        return result(s, null, false, { confirmId: cidUnseen })
+      }
+      s.write.confirmDirty = true
+      return result(s, null, false)
     }
 
     var prevLive = s.live
@@ -490,6 +547,12 @@ function transition(old, event, payload) {
     if (!s.baselineKnown) {
       s.baselineKnown = true
       return reconcile(s, false)
+    }
+
+    if (s.live !== prevLive) {
+      // Neither an echo nor a value we wrote: someone else's change, made after our writes.
+      s.write.unseen = []
+      clearConfirm(s)
     }
 
     if (s.live !== prevLive && s.theme !== "" && s.wallpaper.ready && s.wallpaper.renderable) {
@@ -517,6 +580,12 @@ function transition(old, event, payload) {
     if (finDecoded.known) s.qmlLive = finDecoded.live
 
     var ignoreSet = [finished.prevLive].concat(finished.saw)
+    // If QML showed this value when the write began, or an earlier unseen write
+    // also set it, seeing it now does not prove this write's notification came.
+    var targetSeen = finished.saw[0] !== finished.target
+      && !includes(s.write.unseen, finished.target)
+      && (includes(finished.saw, finished.target)
+        || (finDecoded.known && finDecoded.live === finished.target))
 
     if (!p.ok) {
       var hadQueued = s.write.queued !== null
@@ -527,6 +596,7 @@ function transition(old, event, payload) {
       s.live = finDecoded.known ? finDecoded.live : finished.prevLive
       var persistAfterFail = false
       if (hadQueued) {
+        if (!targetSeen) rememberUnseen(s, [finished.target])
         var queuedRes = reconcile(s, false)
         if (queuedRes.writeEffect !== null) {
           return queuedRes
@@ -557,6 +627,7 @@ function transition(old, event, payload) {
 
     if (s.write.queued !== null) {
       s.write.queued = null
+      if (!targetSeen) rememberUnseen(s, [finished.target])
       clearConfirm(s)
       s.write.drain = null
       return reconcile(s, false)
@@ -570,6 +641,8 @@ function transition(old, event, payload) {
 
     clearConfirm(s)
     s.write.drain = null
+    if (targetSeen) s.write.unseen = []
+    else rememberUnseen(s, [finished.target])
     return reconcile(s, false)
   }
 
@@ -586,7 +659,7 @@ function transition(old, event, payload) {
     clearConfirm(s)
 
     if (cp.ok === false) {
-      if (wasDirty && s.write.drain !== null) {
+      if (wasDirty && (s.write.drain !== null || s.write.unseen.length > 0)) {
         var cidRetry = startConfirm(s, confKind, confExpected, confThemeGen)
         return result(s, null, false, { confirmId: cidRetry })
       }
@@ -628,6 +701,8 @@ function transition(old, event, payload) {
       }
       if (s.live !== confExpected) {
         s.write.drain = null
+        // The notification for the value this replaced may still follow.
+        if (includes(s.write.unseen, s.live)) rememberUnseen(s, [confExpected])
         if (s.theme !== "" && s.wallpaper.ready && s.wallpaper.renderable) {
           var rec = recordPreference(s, s.theme, s.live)
           s.write.failedTarget = null
@@ -635,7 +710,7 @@ function transition(old, event, payload) {
         }
         return reconcile(s, false)
       }
-      if (wasDirty && s.write.drain !== null) {
+      if (wasDirty && (s.write.drain !== null || s.write.unseen.length > 0)) {
         var cidNextE = startConfirm(s, "echoOrManual", s.live, confThemeGen)
         return result(s, null, false, { confirmId: cidNextE })
       }

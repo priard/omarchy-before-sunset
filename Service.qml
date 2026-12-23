@@ -1473,6 +1473,7 @@ Item {
 
   property int backgroundProbeGen: 0
   property bool backgroundProbeHandled: false
+  property bool backgroundProbeRetried: false
 
   Process {
     id: backgroundProbe
@@ -1510,9 +1511,11 @@ Item {
         root.backgroundProbeHandled = true
         var res = BarBackgroundState.transition(root.barState, "wallpaper", {
           gen: root.backgroundProbeGen,
+          retried: root.backgroundProbeRetried,
           renderable: state.renderable === true,
           fileId: String(state.fileId || state.file || ""),
-          theme: String(state.theme || ""),
+          theme: root.canonical(state.theme),
+          themeRejected: String(state.theme || "") !== "" && root.canonical(state.theme) === "",
           switching: false
         })
         root.commitBarResult(res)
@@ -1666,7 +1669,7 @@ Item {
   Timer {
     id: wallpaperRetryTimer
     interval: 100
-    onTriggered: root.probeBackground()
+    onTriggered: root.startBackgroundProbe(true)
   }
 
   property string capabilityProbeOut: ""
@@ -1702,6 +1705,10 @@ Item {
   property bool backgroundProbePending: false
 
   function probeBackground() {
+    startBackgroundProbe(false)
+  }
+
+  function startBackgroundProbe(retried) {
     if (themeProcess.running || backgroundApply.running || backgroundProbe.running) {
       backgroundProbePending = true
       return
@@ -1710,6 +1717,7 @@ Item {
     backgroundProbePending = false
     backgroundProbeGen = barState.themeGen
     backgroundProbeHandled = false
+    backgroundProbeRetried = retried
     backgroundProbe.running = true
   }
 
@@ -1792,6 +1800,9 @@ Item {
     // FileView re-reads the file on any touch, and fires onLoaded again with
     // identical content. Nothing changed, so nobody switched anything.
     if (name === previous) {
+      // The file may be back from a name that was refused, with the wallpaper
+      // since then never recorded.
+      Qt.callLater(probeBackground)
       if (name === pendingTheme) pendingTheme = ""
       return
     }

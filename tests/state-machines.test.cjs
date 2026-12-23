@@ -883,7 +883,179 @@ function bootReady(opts) {
   assert.equal(r.writeEffect.target, 'glassy');
 }
 
-// 11. Bounded state-space exploration starting from a ready session, driving completions and confirmations
+// 11. A failed memory read says nothing about the saved preference: a fallback captured meanwhile yields to
+// the recovered file, a choice made meanwhile does not.
+{
+  const failedBoot = () => bootReady({
+    theme: 'day', memory: { status: 'failed' }, renderable: false, barConfig: { background: 'opaque' }
+  });
+  const saved = { status: 'ready', data: { day: 'glassy', night: true } };
+
+  let r = stepBar(failedBoot().state, 'memory', saved);
+  assert.equal(r.persistMemory, false);
+  assert.deepEqual(clonePlain(r.state.memory), { day: 'glassy', night: 'none' });
+  r = stepBar(r.state, 'wallpaper', { renderable: true });
+  assert.equal(r.writeEffect && r.writeEffect.target, 'glassy');
+
+  // Choosing Opaque while Opaque is only the provisional capture is still a choice.
+  r = stepBar(failedBoot().state, 'userSlot', { slug: 'day', value: 'opaque' });
+  assert.equal(r.persistMemory, false);
+  r = stepBar(r.state, 'memory', saved);
+  assert.equal(r.persistMemory, true);
+  assert.deepEqual(clonePlain(r.state.memory), { day: 'opaque', night: 'none' });
+
+  // With nothing saved for the theme, the capture is kept and written.
+  for (const empty of [{ status: 'ready', data: { night: true } }, { status: 'missing' }]) {
+    r = stepBar(failedBoot().state, 'memory', empty);
+    assert.equal(r.persistMemory, true);
+    assert.equal(r.state.memory.day, 'opaque');
+  }
+}
+
+// 12. A notification from a replaced write is checked against disk, however late it arrives.
+{
+  const clear = { background: 'none' };
+  const glassy = { background: 'glassy' };
+  // Clear -> Glassy -> Clear, with QML still on the original Clear when both writes finish.
+  const quickSwitch = () => {
+    let r = bootReady({ theme: 'day', barConfig: clear });
+    r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+    const first = r.writeEffect.id;
+    r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'none' });
+    r = stepBar(r.state, 'writeFinished', { id: first, ok: true, barConfig: clear });
+    return stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: true, barConfig: clear });
+  };
+
+  let r = stepBar(quickSwitch().state, 'live', { barConfig: glassy });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.state.memory.day, 'none');
+  assert(r.confirmId > 0);
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: r.confirmId, barConfig: clear });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.writeEffect, null);
+  r = stepBar(r.state, 'live', { barConfig: clear });
+  assert.equal(r.state.memory.day, 'none');
+
+  // A genuine later Glassy looks the same until disk agrees.
+  r = stepBar(quickSwitch().state, 'live', { barConfig: glassy });
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: r.confirmId, barConfig: glassy });
+  assert.equal(r.persistMemory, true);
+  assert.equal(r.state.memory.day, 'glassy');
+
+  // Seeing a value that was already on screen when its write began does not settle older writes.
+  r = bootReady({ theme: 'day', barConfig: glassy });
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'none' });
+  const w1 = r.writeEffect.id;
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  r = stepBar(r.state, 'writeFinished', { id: w1, ok: true, barConfig: glassy });
+  r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: true, barConfig: glassy });
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'none' });
+  const w3 = r.writeEffect.id;
+  r = stepBar(r.state, 'live', { barConfig: clear });
+  r = stepBar(r.state, 'writeFinished', { id: w3, ok: true, barConfig: clear });
+  r = stepBar(r.state, 'live', { barConfig: glassy });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.state.memory.day, 'none');
+  assert(r.confirmId > 0);
+}
+
+// 13. Seeded walks against a model of disk and QML: writes land on disk, notifications arrive late but in
+// order, confirmations read disk. Once everything settles, the last choice is saved and on disk.
+{
+  const values = ['none', 'glassy', 'opaque'];
+  for (let seed = 1; seed <= 3000; seed++) {
+    let n = seed;
+    const pick = list => {
+      n = (Math.imul(n, 1103515245) + 12345) >>> 0;
+      return list[(n >>> 16) % list.length];
+    };
+    let disk = pick(values);
+    let shown = disk;
+    let write = null;
+    let confirmId = 0;
+    let choice = null;
+    const pending = [];
+    const trace = [disk];
+    let state = bootReady({ theme: 'day', barConfig: { background: disk } }).state;
+    const send = (event, payload) => {
+      const res = stepBar(state, event, payload);
+      state = res.state;
+      if (res.writeEffect !== null) write = res.writeEffect;
+      if (res.confirmId > 0) confirmId = res.confirmId;
+    };
+    const run = {
+      choose() {
+        choice = pick(values);
+        send('userSlot', { slug: 'day', value: choice });
+      },
+      finish() {
+        const done = write;
+        write = null;
+        if (disk !== done.target) pending.push(disk = done.target);
+        send('writeFinished', { id: done.id, ok: true, barConfig: { background: shown } });
+      },
+      notify() {
+        shown = pending.shift();
+        send('live', { barConfig: { background: shown } });
+      },
+      confirm() {
+        const id = confirmId;
+        confirmId = 0;
+        send('writeConfirmed', { confirmId: id, barConfig: { background: disk } });
+      }
+    };
+    for (let i = 0; i < 30; i++) {
+      const ready = i < 10 ? ['choose'] : [];
+      if (write !== null) ready.push('finish');
+      if (pending.length > 0) ready.push('notify');
+      if (confirmId > 0) ready.push('confirm');
+      if (ready.length === 0) break;
+      const action = pick(ready);
+      run[action]();
+      trace.push(`${action}:${disk}/${shown}`);
+    }
+    while (write !== null || pending.length > 0 || confirmId > 0) {
+      run[write !== null ? 'finish' : pending.length > 0 ? 'notify' : 'confirm']();
+    }
+    assert.deepEqual([state.memory.day, disk], [choice, choice], `seed ${seed}: ${trace.join(' ')}`);
+  }
+}
+
+// 14. A theme name that never matches stops the wallpaper probe until a fresh event; its wallpaper is never accepted.
+{
+  const start = bootReady({ theme: 'day', barConfig: { background: 'none' } }).state;
+  const probe = (state, extra) => stepBar(state, 'wallpaper', Object.assign({
+    gen: state.themeGen, renderable: false, fileId: 'next', switching: false
+  }, extra));
+
+  let r = probe(start, { theme: '', themeRejected: true });
+  assert.equal(r.retryWallpaperProbe, false);
+  assert.equal(r.wallpaperAccepted, false);
+  assert.equal(r.state.wallpaper.renderable, true);
+
+  const retriesUntilStopped = first => {
+    let count = 0;
+    for (r = first; r.retryWallpaperProbe; count++) {
+      assert(count < 50, 'mismatch retries must be bounded');
+      assert.equal(r.wallpaperAccepted, false);
+      r = probe(r.state, { theme: 'night', retried: true });
+    }
+    return count;
+  };
+  const budget = retriesUntilStopped(probe(start, { theme: 'night' }));
+  assert(budget > 0);
+  // A fresh event gets the full budget again, and a held theme lock does not use it up.
+  assert.equal(retriesUntilStopped(probe(r.state, { theme: 'night' })), budget);
+  r = probe(r.state, { switching: true, retried: true });
+  assert.equal(r.retryWallpaperProbe, true);
+  assert.equal(retriesUntilStopped(probe(r.state, { theme: 'night', retried: true })), budget);
+
+  r = stepBar(r.state, 'theme', 'night');
+  r = probe(r.state, { theme: 'night', renderable: true });
+  assert.equal(r.wallpaperAccepted, true);
+}
+
+// 15. Bounded state-space exploration starting from a ready session, driving completions and confirmations
 // solely from emitted effects (including stale completion snapshots) and never overlapping writes.
 {
   const barVisited = new Set();
