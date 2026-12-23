@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Networking
 import "Sun.js" as Sun
 import "LocationState.js" as LocationState
+import "BarBackgroundState.js" as BarBackgroundState
 
 // Keeps the Omarchy theme in step with the sun: one theme for the day half,
 // another for the night half. Either slot may hold any theme — two light
@@ -1388,12 +1389,13 @@ Item {
   // ------------------------------------------------------- background memory
 
   property var backgroundMemory: ({})
-  property var transparencyMemory: ({})
+  property bool memorySavePending: false
+  readonly property var transparencyMemory: barState.memory
 
   // False when the current wallpaper's format has no decoder in this Qt build.
   // The file is still on disk and every ImageMagick-based tool reads it fine;
   // it simply never reaches the screen.
-  property bool wallpaperRenderable: true
+  readonly property bool wallpaperRenderable: barState.wallpaper.renderable
 
   // Takes the maps explicitly so a caller can persist a value before publishing
   // it. The panel resolves a slot's wallpaper by reading this file and refreshes
@@ -1420,27 +1422,33 @@ Item {
     var next = ({})
     for (var k in backgroundMemory) next[k] = backgroundMemory[k]
     next[key] = filename
-    saveMemoryAs(next, transparencyMemory)
+    if (barState.memoryState === "ready" || barState.memoryState === "missing") {
+      saveMemoryAs(next, barState.memory)
+    } else {
+      memorySavePending = true
+    }
     backgroundMemory = next
   }
 
   // null when the theme has no stored preference, so the current bar setting
   // stands rather than being overwritten by a default nobody chose.
+  function rememberedBarBackground(slug) {
+    return BarBackgroundState.remembered(barState.memory, canonical(slug))
+  }
+
+  function rememberBarBackground(slug, value) {
+    var key = canonical(slug)
+    if (key === "") return
+    commitBarResult(BarBackgroundState.transition(barState, "userSlot", { slug: key, value: value }))
+  }
+
   function rememberedTransparency(slug) {
-    var value = transparencyMemory ? transparencyMemory[canonical(slug)] : undefined
-    return value === undefined || value === null ? null : value === true
+    var value = rememberedBarBackground(slug)
+    return value === null ? null : value === "none"
   }
 
   function rememberTransparency(slug, value) {
-    var key = canonical(slug)
-    if (key === "") return
-    if (transparencyMemory && transparencyMemory[key] === value) return
-
-    var next = ({})
-    for (var k in transparencyMemory) next[k] = transparencyMemory[k]
-    next[key] = value === true
-    saveMemoryAs(backgroundMemory, next)
-    transparencyMemory = next
+    rememberBarBackground(slug, value === true ? "none" : "opaque")
   }
 
   // A background chosen for a slot: always remembered, and applied right away
@@ -1463,9 +1471,21 @@ Item {
     onExited: Qt.callLater(root.probeBackground)
   }
 
+  property int backgroundProbeGen: 0
+  property bool backgroundProbeHandled: false
+  property bool backgroundProbeRetried: false
+
   Process {
     id: backgroundProbe
-    onExited: if (root.backgroundProbePending) Qt.callLater(root.probeBackground)
+    onExited: {
+      if (!root.backgroundProbeHandled) {
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "wallpaper", {
+          gen: root.backgroundProbeGen,
+          renderable: true
+        }))
+      }
+      if (root.backgroundProbePending) Qt.callLater(root.probeBackground)
+    }
     command: [root.pluginFile("bin/before-sunset-bg-state")]
     stdout: StdioCollector {
       waitForEnd: true
@@ -1476,163 +1496,228 @@ Item {
         } catch (e) {
           return
         }
-        if (!state || !state.file) return
+        if (!state) return
 
-        root.wallpaperRenderable = state.renderable === true
-        root.rememberBackground(root.currentTheme, String(state.file))
-        Qt.callLater(root.applyBarTransparency)
+        if (state.switching === true) {
+          root.backgroundProbeHandled = true
+          root.commitBarResult(BarBackgroundState.transition(root.barState, "wallpaper", {
+            gen: root.backgroundProbeGen,
+            switching: true
+          }))
+          return
+        }
+        if (!state.file) return
+
+        root.backgroundProbeHandled = true
+        var res = BarBackgroundState.transition(root.barState, "wallpaper", {
+          gen: root.backgroundProbeGen,
+          retried: root.backgroundProbeRetried,
+          renderable: state.renderable === true,
+          fileId: String(state.fileId || state.file || ""),
+          theme: root.canonical(state.theme),
+          themeRejected: String(state.theme || "") !== "" && root.canonical(state.theme) === "",
+          switching: false
+        })
+        root.commitBarResult(res)
+        if (res.wallpaperAccepted) {
+          root.rememberBackground(root.currentTheme, String(state.file))
+        }
       }
     }
   }
 
-  // ------------------------------------------------- bar transparency
+  // ------------------------------------------------- bar background
 
-  property bool settingBarTransparency: false
-  // Whether the bar's transparency has been observed once this session. Until
-  // it has, the value in shell.json is just whatever was left there — quite
-  // possibly an override this plugin wrote before the last restart.
-  property bool barBaselineKnown: false
+  property var barState: BarBackgroundState.initial()
+  property int inFlightWriteId: 0
+  property int loadingConfirmId: 0
+  property int queuedConfirmId: 0
+  property bool confirmReadRunning: false
 
-  // Omarchy 4.5 keeps bar.background (none | glassy | opaque); a shell.json from
-  // before it says transparent instead. Same precedence as omarchy-bar.
-  readonly property bool barTransparent: shellConfig && shellConfig.bar
-    ? (shellConfig.bar.background !== undefined
-        ? shellConfig.bar.background === "none"
-        : shellConfig.bar.transparent === true)
-    : false
+  readonly property var rawBarConfig: shellConfig && shellConfig.bar ? shellConfig.bar : null
+  readonly property bool shellSupportsBarBackground: barState.capability === "modern"
+  readonly property string barBackground: barState.live
+  readonly property bool barTransparent: barBackground === "none"
+  readonly property bool barStateKnown: barState.barKnown
 
-  // barTransparent has to read false until the config arrives, and false is
-  // also a real value the bar can hold. Until this turns true there is no
-  // baseline to capture and nothing to compare a preference against, only a
-  // placeholder that would be mistaken for both.
-  readonly property bool barStateKnown: shellConfig && shellConfig.bar ? true : false
-
-  // A transparent bar is transparent *to something*. When the wallpaper cannot
-  // be painted, that something is black, while the bar's contrast helper reads
-  // the image file and confidently picks the colour that contrasts with the
-  // picture nobody can see. Painting the theme's own bar colours is the only
-  // reading of "match what is behind the bar" that survives a wallpaper that
-  // is not there. The preference is kept, not discarded: it comes back by
-  // itself once the format can be decoded.
-  function effectiveTransparency() {
-    if (!wallpaperRenderable) return false
-
-    var remembered = rememberedTransparency(currentTheme)
-    return remembered === null ? barTransparent : remembered
+  function performConfirmRead() {
+    if (!confirmReadRunning) return
+    var targetPath = root.home + "/.config/omarchy/shell.json"
+    if (shellJsonRead.path === "") {
+      shellJsonRead.path = targetPath
+    } else {
+      shellJsonRead.reload()
+    }
   }
 
-  function applyBarTransparency() {
-    if (!shell) return
-    if (currentTheme === "") return
-    // Running before the config has been read would settle the baseline on the
-    // placeholder, and then the bar's real value — arriving moments later —
-    // would look like a deliberate toggle and be recorded as a preference.
-    if (!barStateKnown) return
-
-    // Capture what the bar was set to before the guard overrides it. Without
-    // this the override becomes the new normal: the preference would be gone by
-    // the time the wallpaper can render again, and transparency would never
-    // come back.
-    if (!wallpaperRenderable && rememberedTransparency(currentTheme) === null)
-      rememberTransparency(currentTheme, barTransparent)
-
-    var want = effectiveTransparency()
-    if (want === barTransparent) {
-      barBaselineKnown = true
+  function startConfirmRead(cid) {
+    if (confirmReadRunning) {
+      queuedConfirmId = cid
       return
     }
+    loadingConfirmId = cid
+    queuedConfirmId = 0
+    confirmReadRunning = true
+    Qt.callLater(performConfirmRead)
+  }
 
-    barBaselineKnown = true
-    settingBarTransparency = true
+  function finishConfirmRead(ok, rawText) {
+    var cid = root.loadingConfirmId
+    root.loadingConfirmId = 0
+    root.confirmReadRunning = false
+    if (root.queuedConfirmId > 0) {
+      var nextCid = root.queuedConfirmId
+      root.queuedConfirmId = 0
+      root.startConfirmRead(nextCid)
+      return
+    }
+    if (cid <= 0) return
+    var barCfg = ok ? BarBackgroundState.parseShellBarConfig(rawText) : null
+    if (barCfg === null) {
+      root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+        confirmId: cid,
+        ok: false
+      }))
+      return
+    }
+    root.commitBarResult(BarBackgroundState.transition(root.barState, "writeConfirmed", {
+      confirmId: cid,
+      ok: true,
+      barConfig: barCfg
+    }))
+  }
+
+  function commitBarResult(res) {
+    barState = res.state
+    if (res.retryWallpaperProbe) wallpaperRetryTimer.restart()
+    else if (barState.wallpaper.ready) wallpaperRetryTimer.stop()
+    if (res.persistMemory) {
+      memorySavePending = false
+      saveMemoryAs(backgroundMemory, barState.memory)
+    }
+    if (res.confirmId > 0) startConfirmRead(res.confirmId)
+    if (res.writeEffect !== null) executeBarWrite(res.writeEffect)
+  }
+
+  function pushLiveBarState() {
+    commitBarResult(BarBackgroundState.transition(barState, "live", {
+      barConfig: rawBarConfig
+    }))
+  }
+
+  function executeBarWrite(effect) {
+    if (!shell) return
+
+    var supports = barState.capability === "modern"
 
     // Omarchy 4.0.3 scoped mutateShellConfig to plugins that replace the whole
     // bar, and returns false to everyone else. A widget is not a bar, so this
     // is a denial to plan around rather than a bug to report: the CLI writes
-    // the same key in shell.json, the shell reloads it, and barTransparent
+    // the same key in shell.json, the shell reloads it, and rawBarConfig
     // catches up. Older shells return undefined from a write that went through,
     // which is deliberately not treated as a refusal.
     var mutated = typeof shell.mutateShellConfig === "function"
       ? shell.mutateShellConfig(function(config) {
-          if (!config.bar) config.bar = ({})
-          // Write the key this shell reads: a shell from before 4.5 never looks
-          // at background, and 4.5 lets background win over transparent.
-          if (config.bar.background !== undefined)
-            config.bar.background = want ? "none" : "opaque"
-          else
-            config.bar.transparent = want
+          config.bar = BarBackgroundState.encodeBarConfig(config.bar, effect.target, supports)
         })
       : false
 
-    if (mutated === false) setBarTransparencyOutOfProcess(want)
-  }
+    if (mutated === false) {
+      inFlightWriteId = effect.id
+      barBackgroundApply.command = [pluginFile("bin/before-sunset-transparent")]
+        .concat(BarBackgroundState.cliArgsForTarget(effect.target, supports))
+      barBackgroundApply.running = true
+      return
+    }
 
-  function setBarTransparencyOutOfProcess(want) {
-    // A run still in flight is for a value we have already moved past.
-    if (barTransparencyApply.running) barTransparencyApply.running = false
-    barTransparencyApply.command = [pluginFile("bin/before-sunset-transparent"),
-                                    want ? "true" : "false"]
-    barTransparencyApply.running = true
+    Qt.callLater(function() {
+      commitBarResult(BarBackgroundState.transition(barState, "writeFinished", {
+        id: effect.id,
+        ok: true,
+        barConfig: rawBarConfig
+      }))
+    })
   }
 
   Process {
-    id: barTransparencyApply
-    // Nothing landed, so nothing will come back through barTransparent to
-    // clear the guard. Leaving it armed would make it swallow the next toggle
-    // the user actually made, and their preference would go unrecorded.
+    id: barBackgroundApply
     onExited: function(exitCode) {
-      if (exitCode === 0) return
-      console.warn("before-sunset: could not set bar transparency (exit " + exitCode + ")")
-      root.settingBarTransparency = false
+      var finishedId = root.inFlightWriteId
+      root.inFlightWriteId = 0
+      if (exitCode !== 0) {
+        console.warn("before-sunset: could not set bar background (exit " + exitCode + ")")
+      }
+      root.commitBarResult(BarBackgroundState.transition(root.barState, "writeFinished", {
+        id: finishedId,
+        ok: exitCode === 0,
+        barConfig: root.rawBarConfig
+      }))
     }
   }
 
-  onBarTransparentChanged: {
-    if (settingBarTransparency) {
-      settingBarTransparency = false
-      return
-    }
-
-    // The first value of the session is not a decision, it is a leftover: the
-    // guard persists its override to shell.json, so after a restart that
-    // override is sitting there looking exactly like a user preference.
-    // Recording it would launder one into the other and the real preference
-    // would be lost for good.
-    if (!barBaselineKnown) {
-      barBaselineKnown = true
-      return
-    }
-
-    // Someone toggled it themselves — the menu, a keybinding, a hand edit.
-    // That is a preference for the theme on screen. Not recorded while the
-    // wallpaper cannot render, because the value then is ours, not theirs.
-    if (currentTheme !== "" && wallpaperRenderable)
-      rememberTransparency(currentTheme, barTransparent)
+  // Authoritative read of shell.json used only when a write completes before QML's
+  // cached barConfig snapshot catches up (or after a failed rollback).
+  FileView {
+    id: shellJsonRead
+    path: ""
+    preload: true
+    printErrors: false
+    onLoaded: root.finishConfirmRead(true, text())
+    onLoadFailed: root.finishConfirmRead(false, "")
   }
 
-  onWallpaperRenderableChanged: Qt.callLater(applyBarTransparency)
+  Timer {
+    id: wallpaperRetryTimer
+    interval: 100
+    onTriggered: root.startBackgroundProbe(true)
+  }
 
-  // The config can land after the wallpaper probe has already reported, and
-  // every earlier call bailed out for want of it. This is the one that applies.
-  onBarStateKnownChanged: Qt.callLater(applyBarTransparency)
+  property string capabilityProbeOut: ""
 
-  // Flipping the switch on the half of the day that is running should change
-  // the bar there and then. Without this the preference was only stored and
-  // took effect at the next theme switch, which reads as the switch being
-  // broken. Slots that are not running are stored and left alone, as before.
-  onTransparencyMemoryChanged: Qt.callLater(applyBarTransparency)
+  Process {
+    id: capabilityProbe
+    command: ["bash", "-c", "OMARCHY_PATH=\"${OMARCHY_PATH:-/usr/share/omarchy}\" omarchy-bar --help"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.capabilityProbeOut = String(text || "")
+    }
+    onExited: function(exitCode) {
+      if (exitCode === 0 && root.capabilityProbeOut !== "") {
+        var modern = root.capabilityProbeOut.indexOf("background [") >= 0
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "capability", {
+          value: modern ? "modern" : "legacy",
+          probed: true
+        }))
+        return
+      }
+      root.commitBarResult(BarBackgroundState.transition(root.barState, "capability", {
+        value: "legacy",
+        probed: false
+      }))
+    }
+  }
 
-  // A probe request arriving while one is in flight is the one that matters —
-  // it carries the change that just happened. Dropping it leaves the remembered
-  // wallpaper a step behind until something else disturbs the directory.
+  onRawBarConfigChanged: Qt.callLater(pushLiveBarState)
+  onCurrentThemeChanged: commitBarResult(BarBackgroundState.transition(barState, "theme", currentTheme))
+
+  // A probe request arriving while one is in flight (or while a theme/background
+  // change is still executing) waits until the operation settles.
   property bool backgroundProbePending: false
 
   function probeBackground() {
-    if (backgroundProbe.running) {
+    startBackgroundProbe(false)
+  }
+
+  function startBackgroundProbe(retried) {
+    if (themeProcess.running || backgroundApply.running || backgroundProbe.running) {
       backgroundProbePending = true
       return
     }
 
     backgroundProbePending = false
+    backgroundProbeGen = barState.themeGen
+    backgroundProbeHandled = false
+    backgroundProbeRetried = retried
     backgroundProbe.running = true
   }
 
@@ -1643,18 +1728,53 @@ Item {
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
+      var rawText = String(text() || "").trim()
+      if (rawText === "") {
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "memory", { status: "failed" }))
+        return
+      }
+      var data
       try {
-        var data = JSON.parse(String(text() || "{}"))
-        root.backgroundMemory = data && data.backgrounds ? data.backgrounds : ({})
-        root.transparencyMemory = data && data.transparency ? data.transparency : ({})
+        data = JSON.parse(rawText)
       } catch (e) {
-        root.backgroundMemory = ({})
-        root.transparencyMemory = ({})
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "memory", { status: "failed" }))
+        return
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "memory", { status: "failed" }))
+        return
+      }
+
+      var mergedBackgrounds = ({})
+      if (data.backgrounds && typeof data.backgrounds === "object") {
+        for (var bk in data.backgrounds) mergedBackgrounds[bk] = data.backgrounds[bk]
+      }
+      if (root.memorySavePending && root.backgroundMemory) {
+        for (var pk in root.backgroundMemory) mergedBackgrounds[pk] = root.backgroundMemory[pk]
+      }
+      root.backgroundMemory = mergedBackgrounds
+
+      var rawTransparency = data.transparency && typeof data.transparency === "object" ? data.transparency : ({})
+      root.commitBarResult(BarBackgroundState.transition(root.barState, "memory", {
+        status: "ready",
+        data: rawTransparency
+      }))
+      if (root.memorySavePending) {
+        root.memorySavePending = false
+        root.saveMemoryAs(root.backgroundMemory, root.barState.memory)
       }
     }
-    onLoadFailed: {
-      root.backgroundMemory = ({})
-      root.transparencyMemory = ({})
+    onLoadFailed: function(error) {
+      if (error === FileViewError.FileNotFound) {
+        if (!root.memorySavePending) root.backgroundMemory = ({})
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "memory", { status: "missing" }))
+        if (root.memorySavePending) {
+          root.memorySavePending = false
+          root.saveMemoryAs(root.backgroundMemory, root.barState.memory)
+        }
+        return
+      }
+      root.commitBarResult(BarBackgroundState.transition(root.barState, "memory", { status: "failed" }))
     }
   }
 
@@ -1680,6 +1800,9 @@ Item {
     // FileView re-reads the file on any touch, and fires onLoaded again with
     // identical content. Nothing changed, so nobody switched anything.
     if (name === previous) {
+      // The file may be back from a name that was refused, with the wallpaper
+      // since then never recorded.
+      Qt.callLater(probeBackground)
       if (name === pendingTheme) pendingTheme = ""
       return
     }
@@ -1855,7 +1978,12 @@ Item {
 
   // Probed once at startup even when the sensor is not in use, so the panel can
   // offer the option only on machines that actually have one.
-  Component.onCompleted: { loadThemes(); probeSensor(); probeBrightness(); if (autoLocationEnabled) locationEvent("enable") }
+  Component.onCompleted: {
+    loadThemes(); probeSensor(); probeBrightness();
+    if (autoLocationEnabled) locationEvent("enable");
+    capabilityProbe.running = true
+    Qt.callLater(pushLiveBarState)
+  }
 
   onSettingsChanged: Qt.callLater(evaluate)
   onStoredLocationChanged: Qt.callLater(evaluate)
@@ -1892,6 +2020,7 @@ Item {
           : null,
         backgrounds: root.backgroundMemory,
         transparency: root.transparencyMemory,
+        barBackground: root.barBackground,
         barTransparent: root.barTransparent,
         wallpaperRenderable: root.wallpaperRenderable,
         nightlight: {

@@ -543,12 +543,13 @@ becomes the remembered one from then on.
 Only the filename is stored, never a path: the directory a background is
 served from is staging, replaced wholesale on every theme switch.
 
-## Bar transparency is remembered per theme
+## Bar background is remembered per theme
 
-Each theme gets its own answer to whether the top bar should be transparent,
-stored beside its background. Toggle it on a slot's row in the panel, or just
-change it the usual way while a theme is on screen — that is recorded as that
-theme's preference, the same as a background.
+Each theme gets its own bar style (`Opaque`, `Glassy`, or `Clear` on Omarchy 4.5+;
+transparent on/off on older versions), stored beside its background. Pick it on
+a slot's row in the panel, or change it the usual way while a theme is on screen —
+that is recorded as that theme's preference, the same as a background. Legacy
+boolean entries (`true` / `false`) in `before-sunset.json` continue to work.
 
 ### When the wallpaper cannot be painted
 
@@ -703,6 +704,7 @@ BeforeSunsetPanel.qml     bar icon and settings panel
 Sun.js                 sunrise/sunset and the moon's phase, pure functions
 Sky.js                 the sun and the moon in braille and as bar pixel art
 LocationState.js       when to look the location up again, pure functions
+BarBackgroundState.js  per-theme bar background state machine, pure functions
 Strings.qml            the panel's and the notifications' strings, via Omarchy 4.5's Translations
 i18n/                  one catalog per language: en.json, pl.json
 bin/before-sunset-apply   switch a theme, restoring its remembered background
@@ -716,9 +718,9 @@ bin/before-sunset-volume    ease the output volume to a level over a few seconds
 bin/before-sunset-nightlight  read or set the screen colour temperature
 bin/before-sunset-brightness  list the displays that can be dimmed, and dim one
 bin/before-sunset-wake      report each resume from suspend, so the theme can catch up at once
-bin/before-sunset-transparent  set the bar's transparency, from outside the shell
+bin/before-sunset-transparent  set the bar's background style, from outside the shell
 bin/before-sunset-auto-location  ask geo.omarchy.org where this network is (only with autoLocation on)
-tests/                 the location state machine, sunrise and sunset, the location helper
+tests/                 the state machines, sunrise and sunset, the location helper
 ```
 
 ## Requirements and dependencies
