@@ -1012,7 +1012,38 @@ Item {
   readonly property bool online: Networking.connectivity === NetworkConnectivity.Full
   onOnlineChanged: if (online && autoLocationEnabled) locationEvent("request")
 
-  onAutoLocationEnabledChanged: locationEvent(autoLocationEnabled ? "enable" : "disable")
+  onAutoLocationEnabledChanged: {
+    locationEvent(autoLocationEnabled ? "enable" : "disable")
+    if (autoLocationEnabled && detectedLocation.latitude === null) cachedLocationProcess.running = true
+  }
+
+  // The last detected place, without asking the network. The lookup lets the
+  // network settle first, and the theme should not have to wait for that.
+  Process {
+    id: cachedLocationProcess
+    command: autoLocationProcess.command.concat("--cached")
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var cached = null
+        try { cached = JSON.parse(String(text || "{}")).location } catch (e) {}
+        // A lookup that already answered knows better.
+        if (!cached || root.detectedLocation.latitude !== null) return
+        var parsed = root.parseLocation(JSON.stringify(cached))
+        if (parsed.latitude !== null) root.detectedLocation = parsed
+      }
+    }
+  }
+
+  // True from a start until the location is known, or known to be missing. The
+  // fixed hours stand in for a missing location, not for one still on its way:
+  // acting on them meanwhile switches the desktop to the wrong half and back.
+  // Only a start waits. After that there is a schedule in force to keep.
+  property bool scheduleEstablished: false
+  readonly property bool locationPending: !scheduleEstablished && configAutoMode !== "fixed" && !hasLocation
+    && (!storedLocationKnown || (autoLocationEnabled && !locationState.settled))
+  onLocationPendingChanged: if (!locationPending) Qt.callLater(evaluate)
+
   onDetectedLocationChanged: Qt.callLater(evaluate)
 
   // ----------------------------------------------------------------- state
@@ -1105,6 +1136,8 @@ Item {
       if (sun) return sun
     }
 
+    if (locationPending) return null
+
     return Sun.fixedSchedule(when, fixedDay, fixedNight)
   }
 
@@ -1132,6 +1165,11 @@ Item {
       // Inside the polar circles there are stretches with no sunrise or sunset
       // at all. Fall through to the clock so the desktop keeps some rhythm
       // instead of freezing on one theme for weeks.
+    }
+
+    if (locationPending) {
+      autoSource = ""
+      return null
     }
 
     var fixed = Sun.fixedSchedule(now, fixedDay, fixedNight)
@@ -1182,6 +1220,8 @@ Item {
   function evaluate() {
     refreshSunTimes()
     autoSchedule = computeAutoSchedule()
+    // Before the settings arrive there is no telling what to wait for.
+    if (configured && autoSchedule) scheduleEstablished = true
     schedule = computeSchedule()
     if (!schedule) {
       lastScheduledSide = ""

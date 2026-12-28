@@ -5,6 +5,16 @@ Notable changes to Before Sunset.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A start no longer switches to the wrong half and back.** Until the location
+  was in, the schedule ran on the fixed hours, so starting the shell between
+  sunset and 19:00 put the day theme up for about ten seconds, along with the
+  day's screen temperature. The schedule now waits for the location, or for the
+  first lookup to fail, and the last detected place is read right away.
+
 ## [0.10.1] - 2026-12-08
 
 ### Fixed
