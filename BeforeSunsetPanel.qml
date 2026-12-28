@@ -1057,13 +1057,16 @@ Panel {
     readonly property string mode: root.service ? root.service.themeMode(slug) : ""
     readonly property bool inForce: root.service && root.service.activeSlot === slot
 
-    // No stored preference means "whatever the bar is doing now", so the switch
+    readonly property bool supportsBarBackground: root.service ? root.service.shellSupportsBarBackground === true : false
+
+    // No stored preference means "whatever the bar is doing now", so the control
     // shows the truth instead of a default the user never picked.
-    readonly property bool transparentBar: {
-      if (!root.service) return false
-      var stored = root.service.rememberedTransparency(slug)
-      return stored === null ? root.service.barTransparent : stored === true
+    readonly property string barBackground: {
+      if (!root.service) return "opaque"
+      var stored = root.service.rememberedBarBackground(slug)
+      return stored === null ? root.service.barBackground : stored
     }
+    readonly property bool transparentBar: barBackground === "none"
 
     property var info: ({})
     readonly property string previewPath: info && info.preview ? String(info.preview) : ""
@@ -1124,7 +1127,7 @@ Panel {
 
     Item {
       width: parent.width
-      height: Math.max(heading.height, barSwitch.height)
+      height: card.supportsBarBackground ? heading.height : Math.max(heading.height, barSwitch.height)
 
       Row {
         id: heading
@@ -1163,6 +1166,7 @@ Panel {
       Text {
         textFormat: Text.PlainText
         id: barLabel
+        visible: !card.supportsBarBackground
         anchors.right: barSwitch.left
         anchors.rightMargin: Style.space(8)
         anchors.verticalCenter: parent.verticalCenter
@@ -1174,6 +1178,7 @@ Panel {
 
       ToggleSwitch {
         id: barSwitch
+        visible: !card.supportsBarBackground
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         checked: card.transparentBar
@@ -1201,6 +1206,43 @@ Panel {
         caption: card.backgroundName === "" ? tr.t("slot.noBackground", "No background") : card.backgroundName
         fallback: tr.t("slot.noBackground", "No background")
         onActivated: root.pickBackground(card.slug, card.backgroundName)
+      }
+    }
+
+    Item {
+      visible: card.supportsBarBackground
+      width: parent.width
+      height: Math.max(barStyleLabel.height, barStyleGroup.height)
+
+      Text {
+        id: barStyleLabel
+        textFormat: Text.PlainText
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        text: tr.t("slot.barBackground", "Bar")
+        color: root.dim
+        font.family: root.face
+        font.pixelSize: Style.font.caption
+      }
+
+      ButtonGroup {
+        id: barStyleGroup
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        fontSize: Style.font.caption
+        fontFamily: root.face
+        foreground: root.fg
+        focusable: card.slug !== ""
+        enabled: card.slug !== ""
+        options: [
+          { value: "opaque", label: tr.t("slot.barOpaque", "Opaque") },
+          { value: "glassy", label: tr.t("slot.barGlassy", "Glassy") },
+          { value: "none", label: tr.t("slot.barClear", "Clear") }
+        ]
+        value: card.barBackground
+        onChanged: function(value) {
+          if (root.service && card.slug !== "") root.service.rememberBarBackground(card.slug, value)
+        }
       }
     }
   }

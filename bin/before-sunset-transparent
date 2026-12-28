@@ -9,12 +9,14 @@
 
 set -euo pipefail
 
+export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
+
 want="${1:-}"
 
 case "$want" in
-  true | false) ;;
+  none | glassy | opaque | true | false) ;;
   *)
-    echo "${0##*/}: expected true or false, got '${want}'" >&2
+    echo "${0##*/}: expected none, glassy, opaque, true, or false, got '${want}'" >&2
     exit 2
     ;;
 esac
@@ -25,4 +27,11 @@ if ! command -v omarchy-bar >/dev/null 2>&1; then
 fi
 
 # Chatty on success, and this runs on every theme change.
-omarchy-bar transparent "$want" >/dev/null
+case "$want" in
+  none | glassy | opaque)
+    omarchy-bar background "$want" >/dev/null
+    ;;
+  true | false)
+    omarchy-bar transparent "$want" >/dev/null
+    ;;
+esac

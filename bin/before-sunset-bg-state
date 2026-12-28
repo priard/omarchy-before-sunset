@@ -17,19 +17,40 @@
 # that is known to need a plugin, on a system where the plugin directory was
 # found and the plugin is not in it, is reported as undecodable.
 #
-# Output: {"file": "...", "renderable": true|false}
+# Output: {"file": "...", "fileId": "...", "theme": "...", "renderable": true|false}
+# Or {"switching": true} while omarchy-theme-set still holds its lock.
 
 set -uo pipefail
+
+theme_lock="${XDG_RUNTIME_DIR:-/tmp}/omarchy-theme-set.lock"
+if command -v flock >/dev/null 2>&1; then
+  # Open/create without truncating and hold a shared lock across theme/background
+  # reads so an initial omarchy-theme-set cannot race on a fresh runtime dir.
+  if { exec 9>>"$theme_lock"; } 2>/dev/null; then
+    if ! flock -s -n 9 2>/dev/null; then
+      jq -n '{switching: true}'
+      exit 0
+    fi
+  fi
+fi
+
+theme_name_file="$HOME/.local/state/omarchy/current/theme.name"
+theme=""
+if [[ -r $theme_name_file ]]; then
+  theme=$(tr '[:upper:]' '[:lower:]' <"$theme_name_file" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/[[:space:]]\+/-/g' || true)
+fi
 
 link="$HOME/.local/state/omarchy/current/background"
 path=$(readlink -f "$link" 2>/dev/null) || exit 0
 [[ -f $path ]] || exit 0
 
 name=$(basename "$path")
+file_id=$(stat -Lc '%d:%i' "$path" 2>/dev/null || true)
+file_id="${file_id}:${path}"
 extension=$(tr '[:upper:]' '[:lower:]' <<<"${name##*.}")
 
 report() {
-  jq -n --arg file "$name" --argjson renderable "$1" '{$file, $renderable}'
+  jq -n --arg file "$name" --arg fileId "$file_id" --arg theme "$theme" --argjson renderable "$1" '{$file, $fileId, $theme, $renderable}'
   exit 0
 }
 
