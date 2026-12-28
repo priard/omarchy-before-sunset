@@ -788,6 +788,14 @@ an answer, and a cache path someone else has planted a symlink or a FIFO on.
 They do not replace a live shell test of startup, suspend/resume and network
 changes.
 
+## Contributing
+
+Pull requests should target the **`next`** branch (not `main`, which tracks the
+latest release), using one dedicated topic branch per pull request. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the workflow, safety conventions, and
+verification checklist, and [AGENTS.md](AGENTS.md) if you are using an AI
+coding agent.
+
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).
