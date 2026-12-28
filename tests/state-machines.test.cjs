@@ -1023,6 +1023,120 @@ function bootReady(opts) {
   }
 }
 
+// 13b. Rollback failures (commit-then-rollback) preserve user choices across retries, queued switches,
+// and failed confirmation reads.
+{
+  const clear = { background: 'none' };
+  const glassy = { background: 'glassy' };
+
+  // Repro A: Glassy -> Clear (ok) -> Glassy (fail w/ rollback to Clear) while QML still shows Glassy.
+  let r = bootReady({ theme: 'day', barConfig: glassy });
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'none' });
+  const w1 = r.writeEffect.id;
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  r = stepBar(r.state, 'writeFinished', { id: w1, ok: true, barConfig: glassy });
+  r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: false, barConfig: glassy });
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: r.confirmId, barConfig: clear });
+  for (const cfg of [clear, glassy, clear]) {
+    r = stepBar(r.state, 'live', { barConfig: cfg });
+    if (r.confirmId > 0) r = stepBar(r.state, 'writeConfirmed', { confirmId: r.confirmId, barConfig: clear });
+    assert.equal(r.persistMemory, false);
+    assert.equal(r.state.memory.day, 'glassy');
+  }
+
+  // Repro B: Clear -> Glassy (fail w/ rollback) -> retry Glassy (succeeds) before [glassy, none] arrive.
+  r = bootReady({ theme: 'day', barConfig: clear });
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: false, barConfig: clear });
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const retryId = r.writeEffect.id;
+  r = stepBar(r.state, 'live', { barConfig: glassy });
+  r = stepBar(r.state, 'writeFinished', { id: retryId, ok: true, barConfig: glassy });
+  r = stepBar(r.state, 'live', { barConfig: clear });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.state.memory.day, 'glassy');
+  assert(r.confirmId > 0);
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: r.confirmId, barConfig: glassy });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.state.memory.day, 'glassy');
+
+  // If a failed write leaves its target on disk while a different choice was queued, rollback confirmation reconciles it.
+  r = bootReady({ theme: 'day', barConfig: clear });
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  const stuckId = r.writeEffect.id;
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'none' });
+  r = stepBar(r.state, 'live', { barConfig: glassy });
+  r = stepBar(r.state, 'writeFinished', { id: stuckId, ok: false, barConfig: glassy });
+  assert(r.confirmId > 0);
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: r.confirmId, barConfig: glassy });
+  assert.equal(r.writeEffect && r.writeEffect.target, 'none');
+
+  // Seeded walks with no-op failures, commit-then-rollback failures, and failed confirmation reads.
+  const values = ['none', 'glassy', 'opaque'];
+  for (let seed = 1; seed <= 2000; seed++) {
+    let n = seed + 50000;
+    const pick = list => {
+      n = (Math.imul(n, 1103515245) + 12345) >>> 0;
+      return list[(n >>> 16) % list.length];
+    };
+    let disk = pick(values), shown = disk, write = null, confirmId = 0, choice = null;
+    const pending = [];
+    let state = bootReady({ theme: 'day', barConfig: { background: disk } }).state;
+    const send = (ev, pl) => {
+      const res = stepBar(state, ev, pl);
+      state = res.state;
+      if (res.writeEffect !== null) write = res.writeEffect;
+      if (res.confirmId > 0) confirmId = res.confirmId;
+    };
+    for (let i = 0; i < 30; i++) {
+      const ready = i < 10 ? ['choose'] : [];
+      if (write !== null) ready.push('ok', 'fail_noop', 'fail_rb');
+      if (pending.length > 0) ready.push('notify');
+      if (confirmId > 0) ready.push('confirm_ok', 'confirm_fail');
+      if (ready.length === 0) break;
+      const act = pick(ready);
+      if (act === 'choose') {
+        choice = pick(values);
+        send('userSlot', { slug: 'day', value: choice });
+      } else if (act === 'ok') {
+        const w = write; write = null;
+        if (disk !== w.target) pending.push(disk = w.target);
+        send('writeFinished', { id: w.id, ok: true, barConfig: { background: shown } });
+      } else if (act === 'fail_noop') {
+        const w = write; write = null;
+        send('writeFinished', { id: w.id, ok: false, barConfig: { background: shown } });
+      } else if (act === 'fail_rb') {
+        const w = write; write = null;
+        if (disk !== w.target) { pending.push(w.target); pending.push(disk); }
+        send('writeFinished', { id: w.id, ok: false, barConfig: { background: shown } });
+      } else if (act === 'notify') {
+        shown = pending.shift();
+        send('live', { barConfig: { background: shown } });
+      } else if (act === 'confirm_ok') {
+        const cid = confirmId; confirmId = 0;
+        send('writeConfirmed', { confirmId: cid, barConfig: { background: disk } });
+      } else {
+        const cid = confirmId; confirmId = 0;
+        send('writeConfirmed', { confirmId: cid, ok: false });
+      }
+    }
+    while (write !== null || pending.length > 0 || confirmId > 0) {
+      if (write !== null) {
+        const w = write; write = null;
+        if (disk !== w.target) pending.push(disk = w.target);
+        send('writeFinished', { id: w.id, ok: true, barConfig: { background: shown } });
+      } else if (pending.length > 0) {
+        shown = pending.shift();
+        send('live', { barConfig: { background: shown } });
+      } else {
+        const cid = confirmId; confirmId = 0;
+        send('writeConfirmed', { confirmId: cid, barConfig: { background: disk } });
+      }
+    }
+    if (choice !== null) assert.equal(state.memory.day, choice, `rollback seed ${seed}`);
+  }
+}
+
 // 14. A theme name that never matches stops the wallpaper probe until a fresh event; its wallpaper is never accepted.
 {
   const start = bootReady({ theme: 'day', barConfig: { background: 'none' } }).state;

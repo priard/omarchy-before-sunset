@@ -550,6 +550,7 @@ fi
 """
 
 COUNTING_FLOCK = r"""#!/bin/bash
+LC_NUMERIC=C
 echo "$EPOCHREALTIME" >> "$HOME/probes"
 exec /usr/bin/flock "$@"
 """
@@ -713,6 +714,74 @@ ShellRoot {{
             1800,
         )
         self.assertEqual(self.saved()["backgrounds"], {"day": "next.png"})
+
+    def test_retry_after_failed_rollback_keeps_glassy(self):
+        count_file = self.tmp / "bar-calls"
+        count_file.write_text("0")
+        self.script(
+            self.tmp / "bin/omarchy-bar",
+            f"""#!/bin/bash
+if [ "${{1:-}}" = "--help" ]; then
+  echo 'Usage: omarchy bar <command>'
+  echo '  background [opaque|glassy|none]'
+elif [ "${{1:-}}" = "background" ]; then
+  n=$(($(cat "{count_file}") + 1))
+  echo "$n" > "{count_file}"
+  if [ "$n" = "1" ]; then
+    printf '{{"bar":{{"background":"%s"}}}}' "$2" > "{self.shell_json}"
+    printf '{{"bar":{{"background":"none"}}}}' > "{self.shell_json}"
+    exit 1
+  fi
+  sleep 0.13
+  printf '{{"bar":{{"background":"%s"}}}}' "$2" > "{self.shell_json}"
+fi
+""",
+        )
+        self.run_steps(
+            "none",
+            [
+                (400, 'svc.rememberBarBackground("day", "glassy")'),
+                (550, 'svc.rememberBarBackground("day", "glassy")'),
+                (610, 'harness.bar = ({ background: "glassy" })'),
+                (900, 'harness.bar = ({ background: "none" })'),
+            ],
+            1400,
+        )
+        self.assertEqual(self.disk_bar(), "glassy")
+        self.assertEqual(self.saved()["transparency"]["day"], "glassy")
+
+    def test_clear_then_failed_glassy_rollback_keeps_glassy(self):
+        self.script(
+            self.tmp / "bin/omarchy-bar",
+            f"""#!/bin/bash
+if [ "${{1:-}}" = "--help" ]; then
+  echo 'Usage: omarchy bar <command>'
+  echo '  background [opaque|glassy|none]'
+elif [ "${{1:-}}" = "background" ]; then
+  sleep 0.12
+  if [ "$2" = "none" ]; then
+    printf '{{"bar":{{"background":"none"}}}}' > "{self.shell_json}"
+    exit 0
+  fi
+  printf '{{"bar":{{"background":"glassy"}}}}' > "{self.shell_json}"
+  printf '{{"bar":{{"background":"none"}}}}' > "{self.shell_json}"
+  exit 1
+fi
+""",
+        )
+        self.run_steps(
+            "glassy",
+            [
+                (400, 'svc.rememberBarBackground("day", "none")'),
+                (435, 'svc.rememberBarBackground("day", "glassy")'),
+                (900, 'harness.bar = ({ background: "none" })'),
+                (980, 'harness.bar = ({ background: "glassy" })'),
+                (1060, 'harness.bar = ({ background: "none" })'),
+            ],
+            1500,
+        )
+        self.assertEqual(self.disk_bar(), "none")
+        self.assertEqual(self.saved()["transparency"]["day"], "glassy")
 
 
 if __name__ == "__main__":

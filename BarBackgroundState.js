@@ -315,7 +315,9 @@ function reconcile(old, memoryChanged, extras) {
   var id = s.write.nextId++
   if (s.write.drain !== null) {
     rememberUnseen(s, s.write.drain.ignore)
-    if (s.qmlLive !== s.write.drain.expected) rememberUnseen(s, [s.write.drain.expected])
+    if (s.qmlLive !== s.write.drain.expected || s.write.drain.awaitingTransient) {
+      rememberUnseen(s, [s.write.drain.expected])
+    }
   }
   s.write.inFlight = { id: id, target: want, prevLive: s.live, saw: [s.qmlLive], themeGen: s.themeGen }
   s.write.queued = null
@@ -498,7 +500,7 @@ function transition(old, event, payload) {
       if (s.write.drain.awaitingTransient && decoded.live === s.write.drain.awaitingTransient) {
         s.write.drain.awaitingTransient = null
         if (s.write.pendingConfirmId === 0) {
-          var cidEcho = startConfirm(s, "echoOrManual", s.live, s.themeGen)
+          var cidEcho = startConfirm(s, "echoOrManual", s.write.drain.expected, s.themeGen)
           return result(s, null, false, { confirmId: cidEcho })
         }
         s.write.confirmDirty = true
@@ -507,7 +509,7 @@ function transition(old, event, payload) {
       if (includes(s.write.drain.ignore, decoded.live)
           || (decoded.live !== s.write.drain.expected && includes(s.write.unseen, decoded.live))) {
         if (s.write.pendingConfirmId === 0) {
-          var cidEcho2 = startConfirm(s, "echoOrManual", s.live, s.themeGen)
+          var cidEcho2 = startConfirm(s, "echoOrManual", s.write.drain.expected, s.themeGen)
           return result(s, null, false, { confirmId: cidEcho2 })
         }
         s.write.confirmDirty = true
@@ -593,10 +595,14 @@ function transition(old, event, payload) {
       if (finished.themeGen === s.themeGen) {
         s.write.failedTarget = finished.target
       }
-      s.live = finDecoded.known ? finDecoded.live : finished.prevLive
+      s.live = finished.prevLive
       var persistAfterFail = false
       if (hadQueued) {
         if (!targetSeen) rememberUnseen(s, [finished.target])
+        if (finished.target !== finished.prevLive
+            && (!targetSeen || s.qmlLive !== finished.prevLive)) {
+          rememberUnseen(s, [finished.prevLive])
+        }
         var queuedRes = reconcile(s, false)
         if (queuedRes.writeEffect !== null) {
           return queuedRes
@@ -606,8 +612,7 @@ function transition(old, event, payload) {
       }
       // Even when snapshot equals prevLive, omarchy-bar may have committed and rolled
       // back before QML delivered the transient [target, prevLive] notifications.
-      var transientUnseen = finished.target !== finished.prevLive
-        && finished.saw.indexOf(finished.target) < 0
+      var transientUnseen = finished.target !== finished.prevLive && !targetSeen
       if (s.live !== finished.prevLive || s.qmlLive !== finished.prevLive || transientUnseen) {
         var cidFail = startConfirm(s, "rollback", finished.prevLive, finished.themeGen)
         armDrain(s, finished.prevLive, ignoreSet.concat([finished.target]), "rollback", transientUnseen ? finished.target : null)
@@ -690,7 +695,7 @@ function transition(old, event, payload) {
         var cidNextR = startConfirm(s, "echoOrManual", s.live, confThemeGen)
         return result(s, null, false, { confirmId: cidNextR })
       }
-      return confThemeGen !== s.themeGen ? reconcile(s, false) : result(s, null, false)
+      return reconcile(s, false)
     }
 
     if (confKind === "echoOrManual") {
