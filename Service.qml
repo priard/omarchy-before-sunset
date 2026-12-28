@@ -2020,7 +2020,10 @@ Item {
   // offer the option only on machines that actually have one.
   Component.onCompleted: {
     loadThemes(); probeSensor(); probeBrightness();
-    if (autoLocationEnabled) locationEvent("enable");
+    if (autoLocationEnabled) {
+      locationEvent("enable")
+      if (detectedLocation.latitude === null) cachedLocationProcess.running = true
+    }
     capabilityProbe.running = true
     Qt.callLater(pushLiveBarState)
   }

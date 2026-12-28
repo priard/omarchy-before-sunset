@@ -783,13 +783,16 @@ Run the automated regression checks from the repository root:
 ```bash
 node tests/state-machines.test.cjs
 python3 tests/location-cache.test.py
+python3 tests/bar-shell.test.py
+python3 tests/startup-schedule.test.py
 ```
 
-They cover the location state machine, sunrise and sunset around both 2026
-clock changes, and the location helper's limits: response size, the shape of
-an answer, and a cache path someone else has planted a symlink or a FIFO on.
-They do not replace a live shell test of startup, suspend/resume and network
-changes.
+They cover the location and bar background state machines, sunrise and sunset
+around both 2026 clock changes, the location helper's limits (response size,
+the shape of an answer, and a cache path someone else has planted a symlink or
+a FIFO on), and offscreen Quickshell checks for bar background syncing and
+startup location waiting. They do not replace a live shell test of startup,
+suspend/resume and network changes.
 
 ## Contributing
 

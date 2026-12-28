@@ -7,6 +7,15 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Glassy bar background alongside opaque and clear.** Each theme slot now
+  remembers `Opaque`, `Glassy`, or `Clear` on Omarchy 4.5+ (falling back to the
+  transparent-bar switch on older shells), accepts legacy boolean entries in
+  `before-sunset.json`, and restores `Glassy` after an undecodable-wallpaper
+  fallback once a renderable wallpaper returns. Contributed by @LordMelkor in
+  #16.
+
 ### Fixed
 
 - **A start no longer switches to the wrong half and back.** Until the location
@@ -14,6 +23,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sunset and 19:00 put the day theme up for about ten seconds, along with the
   day's screen temperature. The schedule now waits for the location, or for the
   first lookup to fail, and the last detected place is read right away.
+  Contributed by @LordMelkor in #18.
 
 ## [0.10.1] - 2026-12-08
 

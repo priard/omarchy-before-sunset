@@ -71,7 +71,7 @@ Panel {
       return tr.t("note.pinned", "A half is pinned, so the schedule is not running and this does not move. "
         + "Switch back to Auto and it lands on the half of the day that is running, "
         + "without waiting for the next turn.")
-    if (onATimetable) return ""
+    if (onATimetable || autoSource === "") return ""
     return tr.t("note.sensor", "The light sensor says whether the room is dark, not when it will turn. "
       + "With no turn to move on, this stays where you leave it.")
   }
@@ -419,6 +419,7 @@ Panel {
     if (!service.configured) return tr.t("hero.badge.settingUp", "SETTING UP")
     if (configMode === "off") return tr.t("hero.badge.off", "OFF")
     if (configMode === "day" || configMode === "night") return tr.t("hero.meta.pinned", "PINNED — %1").arg(tr.t("side." + configMode, configMode).toUpperCase())
+    if (side === "") return tr.t("hero.badge.auto", "AUTO")
 
     var now = tr.t("side." + side, side).toUpperCase()
     return nextTransition ? tr.t("hero.meta.until", "%1 UNTIL %2").arg(now).arg(clockOf(nextTransition)) : now
