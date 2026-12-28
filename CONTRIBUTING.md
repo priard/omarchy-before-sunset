@@ -47,3 +47,7 @@ In your pull request description, state clearly what you tested (automated/offsc
 ## AI-assisted contributions
 
 AI-assisted pull requests are welcome as long as you review, understand, and verify the changes yourself. If you use an AI coding tool, point it at [`AGENTS.md`](AGENTS.md) and disclose AI assistance in the PR description if you wish.
+
+## Attribution
+
+Merged pull requests, bug reports, and accepted suggestions are credited with `@handle` mentions in release notes and [`CHANGELOG.md`](CHANGELOG.md), and listed with GitHub profile links in the **Contributors** section of [`README.md`](README.md).

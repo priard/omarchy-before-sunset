@@ -802,6 +802,14 @@ latest release), using one dedicated topic branch per pull request. See
 verification checklist, and [AGENTS.md](AGENTS.md) if you are using an AI
 coding agent.
 
+## Contributors
+
+Thanks to everyone who has contributed code, bug reports, or ideas to Before
+Sunset:
+
+- [@LordMelkor](https://github.com/LordMelkor) — automatic network location detection, config-reload safety, glassy bar background support, and startup location waiting
+- [@yock](https://github.com/yock) — bug report for widgets placed beside the clock (`centerBegin`/`centerEnd`)
+
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).

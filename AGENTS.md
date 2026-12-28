@@ -42,3 +42,13 @@ git diff --check
 ```
 
 Report accurately what was executed and what was not live-tested. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for full details.
+
+## Release workflow (maintainers)
+
+When preparing a release (`next` → `main`):
+
+1. **Bump the version in all three places:** `manifest.json`, the heading in `README.md`, and `CHANGELOG.md` (turning `## [Unreleased]` into a dated `## [X.Y.Z] - YYYY-MM-DD` section).
+2. **Credit every contributor included in the release:**
+   - **`CHANGELOG.md`:** Mention who submitted each PR, reported a bug, or suggested a change using their GitHub handle and PR/issue reference (e.g., `Contributed by @handle in #16.`, `Reported by @handle in #8.`, `Suggested by @handle in #12.`).
+   - **Release PR / release notes:** Include explicit thank-yous with `@handle` mentions and PR/issue numbers for everyone who contributed code, bug reports, or ideas to the release.
+   - **`README.md` (`## Contributors`):** Add or update every contributor (PR authors, bug reporters, and feature suggesters) with a link to their GitHub profile (`[@handle](https://github.com/handle)`).

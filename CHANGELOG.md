@@ -87,7 +87,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   own entry only in the `left`, `center` and `right` sections of the bar, so
   moved into `centerBegin` or `centerEnd` it found nothing, read as
   unconfigured and stopped switching. It now looks in every section the shell
-  writes to, in the shell's own order. Reported in #8.
+  writes to, in the shell's own order. Reported by @yock in #8.
 
 ## [0.9.0] - 2026-11-06
 
