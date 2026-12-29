@@ -1556,7 +1556,8 @@ Item {
           fileId: String(state.fileId || state.file || ""),
           theme: root.canonical(state.theme),
           themeRejected: String(state.theme || "") !== "" && root.canonical(state.theme) === "",
-          switching: false
+          switching: false,
+          introActive: state.introActive === true
         })
         root.commitBarResult(res)
         if (res.wallpaperAccepted) {
@@ -1631,6 +1632,12 @@ Item {
     barState = res.state
     if (res.retryWallpaperProbe) wallpaperRetryTimer.restart()
     else if (barState.wallpaper.ready) wallpaperRetryTimer.stop()
+    if (res.pollIntro) {
+      if (!introPollTimer.running) introPollTimer.start()
+    } else {
+      introPollTimer.stop()
+      introPollAttempts = 0
+    }
     if (res.persistMemory) {
       memorySavePending = false
       saveMemoryAs(backgroundMemory, barState.memory)
@@ -1710,6 +1717,79 @@ Item {
     id: wallpaperRetryTimer
     interval: 100
     onTriggered: root.startBackgroundProbe(true)
+  }
+
+  property int introProbeGen: 0
+  property int introPollAttempts: 0
+  readonly property int maxIntroPollAttempts: 40
+  property string introProbeOut: ""
+  property int introProbeExitCode: -1
+  property bool introProbeStreamDone: false
+
+  function finishIntroProbe() {
+    if (introProbeExitCode < 0 || !introProbeStreamDone) return
+    var exitCode = introProbeExitCode
+    var out = introProbeOut
+    var gen = introProbeGen
+    introProbeExitCode = -1
+    introProbeStreamDone = false
+    introProbeOut = ""
+    var active = false
+    if (exitCode === 0 && out !== "") {
+      try {
+        var state = JSON.parse(out)
+        active = !!(state && state.introActive === true)
+      } catch (e) {
+        active = false
+      }
+    }
+    commitBarResult(BarBackgroundState.transition(barState, "intro", {
+      gen: gen,
+      active: active
+    }))
+  }
+
+  Timer {
+    id: introPollTimer
+    interval: 300
+    onTriggered: {
+      if (root.introPollAttempts >= root.maxIntroPollAttempts) {
+        root.introPollAttempts = 0
+        root.commitBarResult(BarBackgroundState.transition(root.barState, "intro", {
+          gen: root.barState.themeGen,
+          active: false
+        }))
+        return
+      }
+      if (introProbe.running) {
+        introPollTimer.restart()
+        return
+      }
+      root.introPollAttempts += 1
+      root.introProbeGen = root.barState.themeGen
+      root.introProbeOut = ""
+      root.introProbeExitCode = -1
+      root.introProbeStreamDone = false
+      introProbe.running = true
+    }
+  }
+
+  Process {
+    id: introProbe
+    command: [root.pluginFile("bin/before-sunset-bg-state"), "--intro"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.introProbeOut = String(text || "")
+        root.introProbeStreamDone = true
+        root.finishIntroProbe()
+      }
+    }
+    onExited: function(exitCode) {
+      root.introProbeExitCode = exitCode
+      if (exitCode !== 0) root.introProbeStreamDone = true
+      root.finishIntroProbe()
+    }
   }
 
   property string capabilityProbeOut: ""

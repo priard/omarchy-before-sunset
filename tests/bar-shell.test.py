@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -886,6 +887,182 @@ echo "theme-set skip=${{OMARCHY_THEME_SKIP_BACKGROUND:-0}} $*" >> "{log}"
                 subprocess.check_output([str(ROOT / "bin/before-sunset-bg-state")], env=env, text=True)
             )
             self.assertEqual(out["theme"], "spacedock-dark")
+
+    def test_bg_state_reports_intro_active_from_owe_shell_and_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            home = tmp / "home"
+            xdg = tmp / "xdg"
+            bindir = tmp / "bin"
+            current = home / ".local/state/omarchy/current"
+            owe_dir = xdg / "owe"
+            for d in (current, owe_dir, bindir):
+                d.mkdir(parents=True)
+            bg = home / "bg.png"
+            bg.write_bytes(b"\x89PNG\r\n\x1a\n")
+            (current / "background").symlink_to(bg)
+            (current / "theme.name").write_text("spacedock-dark\n")
+
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(sock.close)
+            sock.bind(str(owe_dir / "owed.sock"))
+
+            owe_flag = tmp / "owe-intro"
+            shell_flag = tmp / "shell-busy"
+            fake_owe = bindir / "owe"
+            fake_owe.write_text(
+                f"""#!/bin/bash
+if [ -e "{owe_flag}" ]; then
+  echo '{{"intro":true}}'
+else
+  echo '{{"intro":false}}'
+fi
+"""
+            )
+            fake_owe.chmod(0o755)
+            fake_shell = bindir / "omarchy-shell"
+            fake_shell.write_text(
+                f"""#!/bin/bash
+if [ -e "{shell_flag}" ]; then
+  echo pending
+else
+  echo ready
+fi
+"""
+            )
+            fake_shell.chmod(0o755)
+
+            env = dict(
+                os.environ,
+                HOME=str(home),
+                XDG_RUNTIME_DIR=str(xdg),
+                PATH=f"{bindir}:{os.environ.get('PATH', '')}",
+            )
+
+            # Idle: both normal and --intro report false.
+            out = json.loads(subprocess.check_output([str(ROOT / "bin/before-sunset-bg-state")], env=env, text=True))
+            self.assertEqual(out["introActive"], False)
+            out_i = json.loads(subprocess.check_output([str(ROOT / "bin/before-sunset-bg-state"), "--intro"], env=env, text=True))
+            self.assertEqual(out_i, {"introActive": False})
+
+            # OWE intro active: both report true.
+            owe_flag.touch()
+            out = json.loads(subprocess.check_output([str(ROOT / "bin/before-sunset-bg-state")], env=env, text=True))
+            self.assertEqual(out["introActive"], True)
+            out_i = json.loads(subprocess.check_output([str(ROOT / "bin/before-sunset-bg-state"), "--intro"], env=env, text=True))
+            self.assertEqual(out_i, {"introActive": True})
+            owe_flag.unlink()
+
+            # Shell cover pending (before OWE reports intro=true): reports true.
+            shell_flag.touch()
+            out_i = json.loads(subprocess.check_output([str(ROOT / "bin/before-sunset-bg-state"), "--intro"], env=env, text=True))
+            self.assertEqual(out_i, {"introActive": True})
+            shell_flag.unlink()
+
+            # Theme lock held: --intro reports true without blocking.
+            lock_path = xdg / "omarchy-theme-set.lock"
+            ready_path = tmp / "locked"
+            release_path = tmp / "release"
+            holder = subprocess.Popen(
+                [
+                    "bash",
+                    "-c",
+                    f'exec 9>"{lock_path}"; flock 9; touch "{ready_path}"; '
+                    f'while [ ! -e "{release_path}" ]; do sleep 0.02; done',
+                ]
+            )
+            try:
+                deadline = time.monotonic() + 2.0
+                while not ready_path.exists():
+                    if time.monotonic() >= deadline:
+                        self.fail("timed out waiting for theme lock holder")
+                    time.sleep(0.01)
+                out_i = json.loads(
+                    subprocess.check_output([str(ROOT / "bin/before-sunset-bg-state"), "--intro"], env=env, text=True)
+                )
+                self.assertEqual(out_i, {"introActive": True})
+            finally:
+                release_path.touch()
+                holder.wait(timeout=5)
+
+    def test_defers_glassy_theme_switch_until_intro_finishes(self):
+        owe_dir = self.tmp / "xdg/owe"
+        owe_dir.mkdir(parents=True)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(sock.close)
+        sock.bind(str(owe_dir / "owed.sock"))
+
+        intro_flag = self.tmp / "intro-on"
+        intro_flag.touch()
+        mid_bar = self.tmp / "mid-bar"
+        mid_bg = self.tmp / "mid-bg"
+
+        self.script(
+            self.tmp / "bin/owe",
+            f"""#!/bin/bash
+if [ -e "{intro_flag}" ]; then echo '{{"intro":true}}'; else echo '{{"intro":false}}'; fi
+""",
+        )
+        self.script(self.tmp / "bin/omarchy-shell", "#!/bin/bash\necho ready\n")
+        self.memory.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "backgrounds": {"day": "bg.png"},
+                    "transparency": {"day": "none", "night": "glassy"},
+                }
+            )
+        )
+
+        self.run_steps(
+            "none",
+            [
+                (350, f"harness.sh(\"echo night > '{self.current}/theme.name'; {self.link('next.png')}\")"),
+                (
+                    850,
+                    f"harness.sh(\"cp '{self.shell_json}' '{mid_bar}'\")"
+                    f"; if (svc.rememberedBackground('night') === 'next.png') harness.sh(\"touch '{mid_bg}'\")",
+                ),
+                (900, f"harness.sh(\"rm -f '{intro_flag}'\")"),
+            ],
+            1800,
+        )
+        self.assertEqual(json.loads(mid_bar.read_text())["bar"]["background"], "none")
+        self.assertTrue(mid_bg.exists(), "wallpaper should still be remembered while glassy is deferred")
+        self.assertEqual(self.disk_bar(), "glassy")
+
+    def test_none_to_opaque_and_manual_glassy_apply_during_active_intro(self):
+        owe_dir = self.tmp / "xdg/owe"
+        owe_dir.mkdir(parents=True)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(sock.close)
+        sock.bind(str(owe_dir / "owed.sock"))
+
+        self.script(self.tmp / "bin/owe", "#!/bin/bash\necho '{\"intro\":true}'\n")
+        self.script(self.tmp / "bin/omarchy-shell", "#!/bin/bash\necho ready\n")
+        after_opaque = self.tmp / "after-opaque"
+
+        self.memory.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "backgrounds": {"day": "bg.png"},
+                    "transparency": {"day": "none", "night": "opaque"},
+                }
+            )
+        )
+
+        self.run_steps(
+            "none",
+            [
+                (350, f"harness.sh(\"echo night > '{self.current}/theme.name'; {self.link('next.png')}\")"),
+                (850, f"harness.sh(\"cp '{self.shell_json}' '{after_opaque}'\")"),
+                (900, 'svc.rememberBarBackground("night", "glassy")'),
+            ],
+            1500,
+        )
+        self.assertEqual(json.loads(after_opaque.read_text())["bar"]["background"], "opaque")
+        self.assertEqual(self.disk_bar(), "glassy")
 
 
 if __name__ == "__main__":

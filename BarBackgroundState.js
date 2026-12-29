@@ -171,6 +171,8 @@ function initial() {
     capability: "unknown",
     capabilitySource: "none",
     wallpaper: { ready: false, renderable: true, gen: 0, fileId: "" },
+    introBusy: false,
+    manualUrgent: false,
     mismatchRetries: 0,
     memoryState: "loading",
     memory: ({}),
@@ -211,6 +213,8 @@ function cloneState(old) {
       gen: old.wallpaper.gen,
       fileId: old.wallpaper.fileId
     },
+    introBusy: old.introBusy,
+    manualUrgent: old.manualUrgent,
     mismatchRetries: old.mismatchRetries,
     memoryState: old.memoryState,
     memory: Object.assign({}, old.memory),
@@ -266,6 +270,20 @@ function effectiveTarget(s) {
   return clampForCapability(mem !== null ? mem : s.live, s.capability)
 }
 
+function crossesGlassy(fromVal, toVal) {
+  return fromVal === "glassy" || toVal === "glassy"
+}
+
+function needsIntroPoll(s) {
+  if (!s.introBusy || s.manualUrgent) return false
+  if (!s.barKnown || s.theme === "" || !s.wallpaper.ready
+      || s.memoryState === "loading" || s.capability === "unknown") return false
+  if (s.write.inFlight !== null) return false
+  var want = effectiveTarget(s)
+  if (want === s.live || s.write.failedTarget === want) return false
+  return crossesGlassy(s.live, want)
+}
+
 function result(s, writeEffect, persistMemory, extras) {
   return {
     state: s,
@@ -273,7 +291,8 @@ function result(s, writeEffect, persistMemory, extras) {
     persistMemory: persistMemory === true,
     confirmId: extras && extras.confirmId ? extras.confirmId : 0,
     wallpaperAccepted: !!(extras && extras.wallpaperAccepted),
-    retryWallpaperProbe: !!(extras && extras.retryWallpaperProbe)
+    retryWallpaperProbe: !!(extras && extras.retryWallpaperProbe),
+    pollIntro: needsIntroPoll(s)
   }
 }
 
@@ -305,12 +324,24 @@ function reconcile(old, memoryChanged, extras) {
 
   if (want === s.live) {
     s.write.queued = null
+    s.manualUrgent = false
     return result(s, null, persist, extras)
   }
 
   if (s.write.failedTarget === want) {
+    s.manualUrgent = false
     return result(s, null, persist, extras)
   }
+
+  // Entering or leaving glassy triggers omarchy-bar's sync_glass() Hyprland
+  // reload, which pauses video presentation. Defer automatic theme-switch
+  // glassy transitions until an active background intro finishes; manual panel
+  // clicks and none<->opaque switches remain immediate.
+  if (s.introBusy && !s.manualUrgent && crossesGlassy(s.live, want)) {
+    return result(s, null, persist, extras)
+  }
+
+  s.manualUrgent = false
 
   var id = s.write.nextId++
   if (s.write.drain !== null) {
@@ -375,6 +406,8 @@ function transition(old, event, payload) {
       s.theme = nextTheme
       s.themeGen++
       s.wallpaper = { ready: false, renderable: true, gen: s.themeGen, fileId: "" }
+      s.introBusy = false
+      s.manualUrgent = false
       s.mismatchRetries = 0
       s.write.failedTarget = null
     }
@@ -403,6 +436,7 @@ function transition(old, event, payload) {
       return result(s, null, false, { retryWallpaperProbe: true })
     }
     s.mismatchRetries = 0
+    s.introBusy = hasObj && payload.introActive === true
 
     var fileId = hasObj && payload.fileId !== undefined ? String(payload.fileId) : ""
     var renderable = hasObj ? payload.renderable === true : payload === true
@@ -415,6 +449,15 @@ function transition(old, event, payload) {
     }
     if (renderableChanged) s.write.failedTarget = null
     return reconcile(s, false, { wallpaperAccepted: true })
+  }
+
+  if (event === "intro") {
+    var hasIntroObj = payload && typeof payload === "object"
+    if (hasIntroObj && payload.gen !== undefined && payload.gen !== s.themeGen) {
+      return result(s, null, false)
+    }
+    s.introBusy = !!(hasIntroObj ? payload.active : payload)
+    return reconcile(s, false)
   }
 
   if (event === "capability") {
@@ -473,6 +516,7 @@ function transition(old, event, payload) {
     var changed = recordPreference(s, slug, val)
     s.write.failedTarget = null
     if (slug === s.theme) {
+      s.manualUrgent = true
       return reconcile(s, changed)
     }
     return result(s, null, changed && canPersist(s))
@@ -640,7 +684,17 @@ function transition(old, event, payload) {
       if (!targetSeen) rememberUnseen(s, [finished.target])
       clearConfirm(s)
       s.write.drain = null
-      return reconcile(s, false)
+      var nextRes = reconcile(s, false)
+      if (nextRes.writeEffect !== null) {
+        return nextRes
+      }
+      s = nextRes.state
+      if (!finDecoded.known || finDecoded.live !== finished.target) {
+        var cidDeferred = startConfirm(s, "apply", finished.target, finished.themeGen)
+        armDrain(s, finished.target, ignoreSet, "apply", null)
+        return result(s, null, nextRes.persistMemory, { confirmId: cidDeferred })
+      }
+      return nextRes
     }
 
     if (!finDecoded.known || finDecoded.live !== finished.target) {
