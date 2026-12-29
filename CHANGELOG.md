@@ -5,7 +5,7 @@ Notable changes to Before Sunset.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.11.0] - 2026-12-29
 
 ### Added
 
@@ -24,6 +24,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   day's screen temperature. The schedule now waits for the location, or for the
   first lookup to fail, and the last detected place is read right away.
   Contributed by @LordMelkor in #18.
+- **The bar icon fits vertical bars and resolves its fallback colour on Qt
+  6.12.** Use `Commons.Color` for the fallback foreground and read bar
+  orientation and thickness from `BarIconButton` so the panel reserves one icon
+  slot on every edge and the pixel art fits narrow vertical bars. Fixed in #17.
 
 ## [0.10.1] - 2026-12-08
 

@@ -1,10 +1,9 @@
 # Before Sunset
 
-**Version 0.10.1** · [what changed](CHANGELOG.md)
+**Version 0.11.0** · [what changed](CHANGELOG.md)
 
 Follow the sun: one Omarchy theme through the day, another through the night,
-each with its own wallpaper and its own answer to whether the top bar should be
-transparent.
+each with its own wallpaper and its own bar background style.
 
 ![The Before Sunset panel](preview.png)
 
@@ -76,9 +75,9 @@ else. Enjoy.
   machine has one.
 - Remembers a background per theme and restores it, so an automatic switch
   never discards the wallpaper you chose.
-- Remembers whether the top bar should be transparent per theme, because a
-  wallpaper that works behind a transparent bar in one theme rarely does in
-  another.
+- Remembers each theme's bar style (`Opaque`, `Glassy`, or `Clear` on Omarchy
+  4.5+; transparent on/off on older versions), because a wallpaper that works
+  behind a clear or glassy bar in one theme rarely does in another.
 - Adopts any theme you pick elsewhere into whichever half of the day is
   running, so the schedule learns from what you actually do instead of
   fighting it.
@@ -154,8 +153,7 @@ slots, schedule, levels and all — out of `~/.config/omarchy/shell.json`, then
 deletes the directory and rescans. No restart, and nothing left in your config.
 
 One file stays, and it is not deleted for you because it holds choices you made:
-which wallpaper goes with which theme, and which themes wanted a transparent
-bar.
+which wallpaper and bar style go with which theme.
 
 ```bash
 rm ~/.local/state/omarchy/settings/before-sunset.json
