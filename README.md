@@ -1,10 +1,9 @@
 # Before Sunset
 
-**Version 0.10.1** · [what changed](CHANGELOG.md)
+**Version 0.11.0** · [what changed](CHANGELOG.md)
 
 Follow the sun: one Omarchy theme through the day, another through the night,
-each with its own wallpaper and its own answer to whether the top bar should be
-transparent.
+each with its own wallpaper and its own bar background style.
 
 ![The Before Sunset panel](preview.png)
 
@@ -76,9 +75,9 @@ else. Enjoy.
   machine has one.
 - Remembers a background per theme and restores it, so an automatic switch
   never discards the wallpaper you chose.
-- Remembers whether the top bar should be transparent per theme, because a
-  wallpaper that works behind a transparent bar in one theme rarely does in
-  another.
+- Remembers each theme's bar style (`Opaque`, `Glassy`, or `Clear` on Omarchy
+  4.5+; transparent on/off on older versions), because a wallpaper that works
+  behind a clear or glassy bar in one theme rarely does in another.
 - Adopts any theme you pick elsewhere into whichever half of the day is
   running, so the schedule learns from what you actually do instead of
   fighting it.
@@ -154,8 +153,7 @@ slots, schedule, levels and all — out of `~/.config/omarchy/shell.json`, then
 deletes the directory and rescans. No restart, and nothing left in your config.
 
 One file stays, and it is not deleted for you because it holds choices you made:
-which wallpaper goes with which theme, and which themes wanted a transparent
-bar.
+which wallpaper and bar style go with which theme.
 
 ```bash
 rm ~/.local/state/omarchy/settings/before-sunset.json
@@ -262,7 +260,8 @@ Detection asks `https://geo.omarchy.org/`, the same service Omarchy's weather
 panel uses to place the machine. The request carries nothing but your public
 IP address, which is what the answer is worked out from: a city and its
 coordinates. The last good answer is kept in `~/.cache/before-sunset/location.json`,
-so a lookup that fails (offline, a captive portal) still has a place to use.
+so a lookup that fails (offline, a captive portal) still has a place to use, and
+the right theme is on screen at startup without waiting for the network.
 The plugin's own setting and the shared weather location always win over it.
 
 A lookup runs ten seconds after the shell starts, after a resume, and when the
@@ -543,12 +542,13 @@ becomes the remembered one from then on.
 Only the filename is stored, never a path: the directory a background is
 served from is staging, replaced wholesale on every theme switch.
 
-## Bar transparency is remembered per theme
+## Bar background is remembered per theme
 
-Each theme gets its own answer to whether the top bar should be transparent,
-stored beside its background. Toggle it on a slot's row in the panel, or just
-change it the usual way while a theme is on screen — that is recorded as that
-theme's preference, the same as a background.
+Each theme gets its own bar style (`Opaque`, `Glassy`, or `Clear` on Omarchy 4.5+;
+transparent on/off on older versions), stored beside its background. Pick it on
+a slot's row in the panel, or change it the usual way while a theme is on screen —
+that is recorded as that theme's preference, the same as a background. Legacy
+boolean entries (`true` / `false`) in `before-sunset.json` continue to work.
 
 ### When the wallpaper cannot be painted
 
@@ -703,6 +703,7 @@ BeforeSunsetPanel.qml     bar icon and settings panel
 Sun.js                 sunrise/sunset and the moon's phase, pure functions
 Sky.js                 the sun and the moon in braille and as bar pixel art
 LocationState.js       when to look the location up again, pure functions
+BarBackgroundState.js  per-theme bar background state machine, pure functions
 Strings.qml            the panel's and the notifications' strings, via Omarchy 4.5's Translations
 i18n/                  one catalog per language: en.json, pl.json
 bin/before-sunset-apply   switch a theme, restoring its remembered background
@@ -716,9 +717,9 @@ bin/before-sunset-volume    ease the output volume to a level over a few seconds
 bin/before-sunset-nightlight  read or set the screen colour temperature
 bin/before-sunset-brightness  list the displays that can be dimmed, and dim one
 bin/before-sunset-wake      report each resume from suspend, so the theme can catch up at once
-bin/before-sunset-transparent  set the bar's transparency, from outside the shell
+bin/before-sunset-transparent  set the bar's background style, from outside the shell
 bin/before-sunset-auto-location  ask geo.omarchy.org where this network is (only with autoLocation on)
-tests/                 the location state machine, sunrise and sunset, the location helper
+tests/                 the state machines, sunrise and sunset, the location helper
 ```
 
 ## Requirements and dependencies
@@ -780,13 +781,16 @@ Run the automated regression checks from the repository root:
 ```bash
 node tests/state-machines.test.cjs
 python3 tests/location-cache.test.py
+python3 tests/bar-shell.test.py
+python3 tests/startup-schedule.test.py
 ```
 
-They cover the location state machine, sunrise and sunset around both 2026
-clock changes, and the location helper's limits: response size, the shape of
-an answer, and a cache path someone else has planted a symlink or a FIFO on.
-They do not replace a live shell test of startup, suspend/resume and network
-changes.
+They cover the location and bar background state machines, sunrise and sunset
+around both 2026 clock changes, the location helper's limits (response size,
+the shape of an answer, and a cache path someone else has planted a symlink or
+a FIFO on), and offscreen Quickshell checks for bar background syncing and
+startup location waiting. They do not replace a live shell test of startup,
+suspend/resume and network changes.
 
 ## Contributing
 

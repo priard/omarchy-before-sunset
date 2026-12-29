@@ -5,6 +5,30 @@ Notable changes to Before Sunset.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-29
+
+### Added
+
+- **Glassy bar background alongside opaque and clear.** Each theme slot now
+  remembers `Opaque`, `Glassy`, or `Clear` on Omarchy 4.5+ (falling back to the
+  transparent-bar switch on older shells), accepts legacy boolean entries in
+  `before-sunset.json`, and restores `Glassy` after an undecodable-wallpaper
+  fallback once a renderable wallpaper returns. Contributed by @LordMelkor in
+  #16.
+
+### Fixed
+
+- **A start no longer switches to the wrong half and back.** Until the location
+  was in, the schedule ran on the fixed hours, so starting the shell between
+  sunset and 19:00 put the day theme up for about ten seconds, along with the
+  day's screen temperature. The schedule now waits for the location, or for the
+  first lookup to fail, and the last detected place is read right away.
+  Contributed by @LordMelkor in #18.
+- **The bar icon fits vertical bars and resolves its fallback colour on Qt
+  6.12.** Use `Commons.Color` for the fallback foreground and read bar
+  orientation and thickness from `BarIconButton` so the panel reserves one icon
+  slot on every edge and the pixel art fits narrow vertical bars. Fixed in #17.
+
 ## [0.10.1] - 2026-12-08
 
 ### Fixed

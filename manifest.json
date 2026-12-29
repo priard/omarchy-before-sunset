@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "priard.before-sunset",
   "name": "Before Sunset",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "author": "priard",
   "license": "MIT",
   "description": "Switch themes with the sun: one theme for the day half, another for the night half.",
@@ -17,7 +17,7 @@
   },
   "barWidget": {
     "displayName": "Before Sunset",
-    "description": "Day/night theme schedule, with per-theme backgrounds and bar transparency.",
+    "description": "Day/night theme schedule, with per-theme backgrounds and bar styles.",
     "category": "Appearance",
     "allowMultiple": false,
     "defaultSection": "right"
