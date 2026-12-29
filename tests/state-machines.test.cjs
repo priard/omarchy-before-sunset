@@ -1182,7 +1182,109 @@ function bootReady(opts) {
   assert.equal(r.wallpaperAccepted, true);
 }
 
-// 15. Bounded state-space exploration starting from a ready session, driving completions and confirmations
+// 15. Active background intros defer automatic glassy transitions (which trigger Hyprland reloads),
+// while none<->opaque and manual panel clicks remain immediate.
+{
+  // Entering glassy mid-intro defers until intro ends; inactive-slot edits and stale gens keep polling.
+  let r = bootReady({
+    theme: 'day',
+    barConfig: { background: 'none' },
+    memory: { day: 'none', night: 'glassy', alt: 'opaque' }
+  });
+  r = stepBar(r.state, 'theme', 'night');
+  const nightGen = r.state.themeGen;
+  r = stepBar(r.state, 'wallpaper', { gen: nightGen, renderable: true, fileId: 'n1', switching: false, introActive: true });
+  assert.equal(r.wallpaperAccepted, true);
+  assert.equal(r.writeEffect, null);
+  assert.equal(r.pollIntro, true);
+
+  // Editing an inactive slot must not cancel the intro poll for the active theme.
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'opaque' });
+  assert.equal(r.writeEffect, null);
+  assert.equal(r.pollIntro, true);
+  assert.equal(r.persistMemory, true);
+
+  // Stale intro gen is ignored and keeps polling.
+  r = stepBar(r.state, 'intro', { gen: nightGen - 1, active: false });
+  assert.equal(r.writeEffect, null);
+  assert.equal(r.pollIntro, true);
+
+  // Still active keeps polling.
+  r = stepBar(r.state, 'intro', { gen: nightGen, active: true });
+  assert.equal(r.writeEffect, null);
+  assert.equal(r.pollIntro, true);
+
+  // Intro finishes -> glassy write fires immediately and stops polling.
+  r = stepBar(r.state, 'intro', { gen: nightGen, active: false });
+  assert.equal(r.writeEffect && r.writeEffect.target, 'glassy');
+  assert.equal(r.pollIntro, false);
+  r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: true, barConfig: { background: 'glassy' } });
+
+  // Leaving glassy mid-intro (glassy -> opaque) also defers until intro ends.
+  r = stepBar(r.state, 'theme', 'alt');
+  r = stepBar(r.state, 'wallpaper', { gen: r.state.themeGen, renderable: true, fileId: 'a1', switching: false, introActive: true });
+  assert.equal(r.writeEffect, null);
+  assert.equal(r.pollIntro, true);
+  r = stepBar(r.state, 'intro', { gen: r.state.themeGen, active: false });
+  assert.equal(r.writeEffect && r.writeEffect.target, 'opaque');
+  assert.equal(r.pollIntro, false);
+  r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: true, barConfig: { background: 'opaque' } });
+
+  // Non-glassy switch (opaque -> none) during an active intro applies immediately.
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'none' });
+  r = stepBar(r.state, 'theme', 'day');
+  r = stepBar(r.state, 'wallpaper', { gen: r.state.themeGen, renderable: true, fileId: 'd2', switching: false, introActive: true });
+  assert.equal(r.writeEffect && r.writeEffect.target, 'none');
+  assert.equal(r.pollIntro, false);
+  r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: true, barConfig: { background: 'none' } });
+
+  // Manual click on the active slot applies glassy immediately even during an active intro.
+  r = stepBar(r.state, 'userSlot', { slug: 'day', value: 'glassy' });
+  assert.equal(r.writeEffect && r.writeEffect.target, 'glassy');
+  assert.equal(r.pollIntro, false);
+  r = stepBar(r.state, 'writeFinished', { id: r.writeEffect.id, ok: true, barConfig: { background: 'glassy' } });
+
+  // Switching back to the live bar background mid-intro cancels deferral with zero writes.
+  r = stepBar(r.state, 'theme', 'alt');
+  r = stepBar(r.state, 'wallpaper', { gen: r.state.themeGen, renderable: true, fileId: 'a2', switching: false, introActive: true });
+  assert.equal(r.writeEffect, null);
+  assert.equal(r.pollIntro, true);
+  r = stepBar(r.state, 'theme', 'day');
+  r = stepBar(r.state, 'wallpaper', { gen: r.state.themeGen, renderable: true, fileId: 'd3', switching: false, introActive: true });
+  assert.equal(r.writeEffect, null);
+  assert.equal(r.pollIntro, false);
+
+  // Queued glassy write after an in-flight none->opaque write still arms drain/confirm for lagged opaque snapshot.
+  r = bootReady({
+    theme: 'day',
+    barConfig: { background: 'none' },
+    memory: { day: 'none', alt: 'opaque', night: 'glassy' }
+  });
+  r = stepBar(r.state, 'theme', 'alt');
+  r = stepBar(r.state, 'wallpaper', { gen: r.state.themeGen, renderable: true, fileId: 'a3', switching: false });
+  const opaqueId = r.writeEffect.id;
+  assert.equal(r.writeEffect.target, 'opaque');
+  r = stepBar(r.state, 'theme', 'night');
+  r = stepBar(r.state, 'wallpaper', { gen: r.state.themeGen, renderable: true, fileId: 'n3', switching: false, introActive: true });
+  // opaque finishes on disk, QML still shows stale "none"
+  r = stepBar(r.state, 'writeFinished', { id: opaqueId, ok: true, barConfig: { background: 'none' } });
+  assert.equal(r.writeEffect, null);
+  assert.equal(r.pollIntro, true);
+  assert(r.confirmId > 0);
+  // Stale "none" echo does not overwrite night's saved "glassy" preference.
+  r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
+  assert.equal(r.persistMemory, false);
+  assert.equal(r.state.memory.night, 'glassy');
+  assert.equal(r.pollIntro, true);
+  r = stepBar(r.state, 'writeConfirmed', { confirmId: r.state.write.pendingConfirmId, barConfig: { background: 'opaque' } });
+  assert.equal(r.state.memory.night, 'glassy');
+  assert.equal(r.pollIntro, true);
+  r = stepBar(r.state, 'intro', { gen: r.state.themeGen, active: false });
+  assert.equal(r.writeEffect && r.writeEffect.target, 'glassy');
+  assert.equal(r.pollIntro, false);
+}
+
+// 16. Bounded state-space exploration starting from a ready session, driving completions and confirmations
 // solely from emitted effects (including stale completion snapshots) and never overlapping writes.
 {
   const barVisited = new Set();
@@ -1195,7 +1297,9 @@ function bootReady(opts) {
       ['theme', 'day'],
       ['theme', 'night'],
       ['wallpaper', { gen: state.themeGen, renderable: true, fileId: `${state.theme}-ok`, switching: false }],
+      ['wallpaper', { gen: state.themeGen, renderable: true, fileId: `${state.theme}-intro`, switching: false, introActive: true }],
       ['wallpaper', { gen: state.themeGen, renderable: false, fileId: `${state.theme}-bad`, switching: false }],
+      ['intro', { gen: state.themeGen, active: false }],
       ['capability', 'legacy'],
       ['capability', 'modern'],
       ['memory', { status: 'ready', data: { day: 'glassy', night: true } }],
