@@ -5,7 +5,7 @@ Notable changes to Before Sunset.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.11.2] - 2026-12-29
 
 ### Fixed
 
@@ -13,7 +13,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   theme-switch transitions into or out of `glassy` (which trigger
   `omarchy-bar`'s `sync_glass` Hyprland reload) now wait until an active
   background intro finishes before calling `omarchy-bar`. `Clear` ↔ `Opaque`
-  transitions and manual clicks in the panel remain immediate.
+  transitions and manual clicks in the panel remain immediate (#21).
 
 ## [0.11.1] - 2026-12-29
 
