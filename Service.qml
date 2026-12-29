@@ -1716,7 +1716,7 @@ Item {
 
   Process {
     id: capabilityProbe
-    command: ["bash", "-c", "OMARCHY_PATH=\"${OMARCHY_PATH:-/usr/share/omarchy}\" omarchy-bar --help"]
+    command: ["bash", "-c", "OMARCHY_PATH=\"${OMARCHY_PATH:-/usr/share/omarchy}\" timeout -k 2 5 omarchy-bar --help"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.capabilityProbeOut = String(text || "")

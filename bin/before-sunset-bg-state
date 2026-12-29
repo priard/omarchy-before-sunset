@@ -22,11 +22,12 @@
 
 set -uo pipefail
 
-theme_lock="${XDG_RUNTIME_DIR:-/tmp}/omarchy-theme-set.lock"
-if command -v flock >/dev/null 2>&1; then
-  # Open/create without truncating and hold a shared lock across theme/background
-  # reads so an initial omarchy-theme-set cannot race on a fresh runtime dir.
-  if { exec 9>>"$theme_lock"; } 2>/dev/null; then
+if [[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR && -O $XDG_RUNTIME_DIR ]] && command -v flock >/dev/null 2>&1; then
+  theme_lock="$XDG_RUNTIME_DIR/omarchy-theme-set.lock"
+  # Open/create without truncating inside the user's private runtime dir and hold
+  # a shared lock across theme/background reads so an initial omarchy-theme-set
+  # cannot race on a fresh runtime dir. Never fall back to a shared /tmp path.
+  if [[ ! -L $theme_lock ]] && { exec 9>>"$theme_lock"; } 2>/dev/null; then
     if ! flock -s -n 9 2>/dev/null; then
       jq -n '{switching: true}'
       exit 0

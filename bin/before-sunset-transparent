@@ -29,9 +29,9 @@ fi
 # Chatty on success, and this runs on every theme change.
 case "$want" in
   none | glassy | opaque)
-    omarchy-bar background "$want" >/dev/null
+    timeout -k 2 10 omarchy-bar background "$want" >/dev/null
     ;;
   true | false)
-    omarchy-bar transparent "$want" >/dev/null
+    timeout -k 2 10 omarchy-bar transparent "$want" >/dev/null
     ;;
 esac
