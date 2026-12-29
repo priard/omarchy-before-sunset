@@ -847,6 +847,17 @@ function bootReady(opts) {
   r = stepBar(r.state, 'live', { barConfig: { background: 'none' } });
   assert.equal(r.persistMemory, true);
   assert.equal(r.state.memory.day, 'none');
+  // Failed/fallback capability probe before shell config arrives must not block inferring modern
+  // capability once bar.background is seen, and must re-decode glassy rather than clamping to opaque.
+  let rFall = stepBar(bar.initial(), 'capability', { value: 'legacy', probed: false });
+  assert.equal(rFall.state.capability, 'legacy');
+  rFall = stepBar(rFall.state, 'memory', { status: 'ready', data: {} });
+  rFall = stepBar(rFall.state, 'theme', 'day');
+  rFall = stepBar(rFall.state, 'wallpaper', { gen: rFall.state.themeGen, renderable: true, fileId: 'day-bg', switching: false });
+  rFall = stepBar(rFall.state, 'live', { barConfig: { background: 'glassy' } });
+  assert.equal(rFall.state.capability, 'modern');
+  assert.equal(rFall.state.live, 'glassy');
+  assert.equal(rFall.writeEffect, null);
 }
 
 // 10. Dirty preference edits during loading and failed memory reads survive recovery and persist cleanly.

@@ -1713,27 +1713,44 @@ Item {
   }
 
   property string capabilityProbeOut: ""
+  property int capabilityProbeExitCode: -1
+  property bool capabilityProbeStreamDone: false
+
+  function finishCapabilityProbe() {
+    if (capabilityProbeExitCode < 0 || !capabilityProbeStreamDone) return
+    var exitCode = capabilityProbeExitCode
+    var out = capabilityProbeOut
+    capabilityProbeExitCode = -1
+    capabilityProbeStreamDone = false
+    if (exitCode === 0 && out !== "") {
+      var modern = out.indexOf("background [") >= 0
+      commitBarResult(BarBackgroundState.transition(barState, "capability", {
+        value: modern ? "modern" : "legacy",
+        probed: true
+      }))
+      return
+    }
+    commitBarResult(BarBackgroundState.transition(barState, "capability", {
+      value: "legacy",
+      probed: false
+    }))
+  }
 
   Process {
     id: capabilityProbe
     command: ["bash", "-c", "OMARCHY_PATH=\"${OMARCHY_PATH:-/usr/share/omarchy}\" timeout -k 2 5 omarchy-bar --help"]
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.capabilityProbeOut = String(text || "")
+      onStreamFinished: {
+        root.capabilityProbeOut = String(text || "")
+        root.capabilityProbeStreamDone = true
+        root.finishCapabilityProbe()
+      }
     }
     onExited: function(exitCode) {
-      if (exitCode === 0 && root.capabilityProbeOut !== "") {
-        var modern = root.capabilityProbeOut.indexOf("background [") >= 0
-        root.commitBarResult(BarBackgroundState.transition(root.barState, "capability", {
-          value: modern ? "modern" : "legacy",
-          probed: true
-        }))
-        return
-      }
-      root.commitBarResult(BarBackgroundState.transition(root.barState, "capability", {
-        value: "legacy",
-        probed: false
-      }))
+      root.capabilityProbeExitCode = exitCode
+      if (exitCode !== 0) root.capabilityProbeStreamDone = true
+      root.finishCapabilityProbe()
     }
   }
 
@@ -2065,6 +2082,7 @@ Item {
         transparency: root.transparencyMemory,
         barBackground: root.barBackground,
         barTransparent: root.barTransparent,
+        shellSupportsBarBackground: root.shellSupportsBarBackground,
         wallpaperRenderable: root.wallpaperRenderable,
         nightlight: {
           mode: root.nightlightMode,
