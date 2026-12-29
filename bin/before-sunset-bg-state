@@ -17,11 +17,32 @@
 # that is known to need a plugin, on a system where the plugin directory was
 # found and the plugin is not in it, is reported as undecodable.
 #
-# Output: {"file": "...", "fileId": "...", "theme": "...", "renderable": true|false}
+# Output: {"file": "...", "fileId": "...", "theme": "...", "renderable": true|false, "introActive": true|false}
 # Or {"switching": true} while omarchy-theme-set still holds its lock.
+# With --intro: {"introActive": true|false} (true while a theme switch lock,
+# OWE intro clip, or shell intro cover is active).
 
 set -uo pipefail
 
+intro_active() {
+  local owe_sock=""
+  if [[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR && -O $XDG_RUNTIME_DIR ]]; then
+    owe_sock="$XDG_RUNTIME_DIR/owe/owed.sock"
+    if [[ -S $owe_sock && ! -L $owe_sock ]] && command -v owe >/dev/null 2>&1; then
+      if [[ $(timeout -k 1 1 owe status 2>/dev/null | jq -r '.intro == true' 2>/dev/null) == "true" ]]; then
+        return 0
+      fi
+    fi
+  fi
+  if command -v omarchy-shell >/dev/null 2>&1; then
+    if [[ $(timeout -k 1 1 omarchy-shell shell themeIntroBusy 2>/dev/null) == "pending" ]]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+lock_held=false
 if [[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR && -O $XDG_RUNTIME_DIR ]] && command -v flock >/dev/null 2>&1; then
   theme_lock="$XDG_RUNTIME_DIR/omarchy-theme-set.lock"
   # Open/create without truncating inside the user's private runtime dir and hold
@@ -29,10 +50,24 @@ if [[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR && -O $XDG_RUNTIME_DIR ]] &
   # cannot race on a fresh runtime dir. Never fall back to a shared /tmp path.
   if [[ ! -L $theme_lock ]] && { exec 9>>"$theme_lock"; } 2>/dev/null; then
     if ! flock -s -n 9 2>/dev/null; then
-      jq -n '{switching: true}'
-      exit 0
+      lock_held=true
     fi
   fi
+fi
+
+if [[ ${1:-} == "--intro" ]]; then
+  exec 9>&- 2>/dev/null || true
+  active=false
+  if [[ $lock_held == true ]] || intro_active; then
+    active=true
+  fi
+  jq -n --argjson introActive "$active" '{$introActive}'
+  exit 0
+fi
+
+if [[ $lock_held == true ]]; then
+  jq -n '{switching: true}'
+  exit 0
 fi
 
 theme_name_file="$HOME/.local/state/omarchy/current/theme.name"
@@ -60,8 +95,14 @@ file_id=$(stat -Lc '%d:%i' "$path" 2>/dev/null || true)
 file_id="${file_id}:${path}"
 extension=$(tr '[:upper:]' '[:lower:]' <<<"${name##*.}")
 
+exec 9>&- 2>/dev/null || true
+
 report() {
-  jq -n --arg file "$name" --arg fileId "$file_id" --arg theme "$theme" --argjson renderable "$1" '{$file, $fileId, $theme, $renderable}'
+  local intro_is_active=false
+  intro_active && intro_is_active=true
+  jq -n --arg file "$name" --arg fileId "$file_id" --arg theme "$theme" \
+    --argjson renderable "$1" --argjson introActive "$intro_is_active" \
+    '{$file, $fileId, $theme, $renderable, $introActive}'
   exit 0
 }
 
