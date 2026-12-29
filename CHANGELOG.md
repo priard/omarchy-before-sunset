@@ -5,6 +5,27 @@ Notable changes to Before Sunset.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.1] - 2026-12-29
+
+### Fixed
+
+- **Switching themes no longer flashes or poisons the wrong wallpaper on
+  Omarchy 4.6+.** `bin/before-sunset-apply` now seeds
+  `~/.local/state/omarchy/theme-backgrounds/<theme>` and lets
+  `omarchy-theme-set` apply the theme, remembered wallpaper, and any intro
+  video atomically instead of skipping the background and running
+  `omarchy-theme-bg-set` afterwards (which left `current/background` pointing
+  at the previous theme while the new theme was active and could save the
+  previous theme's wallpaper into `theme-backgrounds/<theme>`). Older Omarchy
+  versions keep the `OMARCHY_THEME_SKIP_BACKGROUND=1` fallback, and
+  `bin/before-sunset-bg-state` refuses to attribute a wallpaper under
+  `themes/<other>/backgrounds/` to the incoming theme.
+- **Bar background mode detection no longer gets stuck on legacy.**
+  `Service.qml` now waits for both stdout and exit on `capabilityProbe`, and
+  `BarBackgroundState.js` treats an unprobed fallback separately so a real
+  `bar.background` key in `shell.json` always unlocks the 3-way
+  `Opaque` / `Glassy` / `Clear` control and decodes `glassy` cleanly.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added
