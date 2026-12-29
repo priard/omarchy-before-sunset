@@ -783,6 +783,110 @@ fi
         self.assertEqual(self.disk_bar(), "none")
         self.assertEqual(self.saved()["transparency"]["day"], "glassy")
 
+    def test_apply_uses_atomic_theme_backgrounds_on_modern_omarchy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            home = tmp / "home"
+            bindir = tmp / "bin"
+            log = tmp / "calls.log"
+            theme_bg = home / ".config/omarchy/themes/spacedock-light/backgrounds"
+            user_bg = home / ".config/omarchy/backgrounds/spacedock-light"
+            state_dir = home / ".local/state/omarchy/theme-backgrounds"
+            current = home / ".local/state/omarchy/current"
+            for d in (theme_bg, user_bg, state_dir, current, bindir):
+                d.mkdir(parents=True)
+            (theme_bg / "1-horizon.webp").write_bytes(b"RIFF")
+            (user_bg / "custom.png").write_bytes(b"\x89PNG")
+            (current / "theme.name").write_text("spacedock-dark\n")
+
+            # Fake Omarchy 4.6+ omarchy-theme-set supporting THEME_BACKGROUND_STATE_PATH.
+            fake_set = bindir / "omarchy-theme-set"
+            fake_set.write_text(
+                f"""#!/bin/bash
+# THEME_BACKGROUND_STATE_PATH="$HOME/.local/state/omarchy/theme-backgrounds"
+echo "theme-set skip=${{OMARCHY_THEME_SKIP_BACKGROUND:-0}} $*" >> "{log}"
+"""
+            )
+            fake_set.chmod(0o755)
+            fake_bg = bindir / "omarchy-theme-bg-set"
+            fake_bg.write_text(f'#!/bin/bash\necho "bg-set $*" >> "{log}"\n')
+            fake_bg.chmod(0o755)
+
+            env = dict(os.environ, HOME=str(home), PATH=f"{bindir}:{os.environ.get('PATH', '')}")
+
+            # Theme-owned wallpaper: stages via current/theme/backgrounds/<file>, no SKIP_BACKGROUND, no bg-set.
+            subprocess.check_call(
+                [str(ROOT / "bin/before-sunset-apply"), "spacedock-light", "1-horizon.webp"],
+                env=env,
+            )
+            self.assertEqual(
+                (state_dir / "spacedock-light").read_text().strip(),
+                f"{home}/.local/state/omarchy/current/theme/backgrounds/1-horizon.webp",
+            )
+            self.assertEqual(log.read_text().splitlines(), ["theme-set skip=0 spacedock-light"])
+
+            # User-added wallpaper keeps its stable ~/.config/omarchy/backgrounds/<theme>/ path.
+            log.write_text("")
+            subprocess.check_call(
+                [str(ROOT / "bin/before-sunset-apply"), "spacedock-light", "custom.png"],
+                env=env,
+            )
+            self.assertEqual(
+                (state_dir / "spacedock-light").read_text().strip(),
+                f"{user_bg}/custom.png",
+            )
+            self.assertEqual(log.read_text().splitlines(), ["theme-set skip=0 spacedock-light"])
+
+            # Poisoned state file from another theme is removed when no remembered wallpaper is given.
+            (state_dir / "spacedock-light").write_text(
+                f"{home}/.config/omarchy/themes/spacedock-dark/backgrounds/1-horizon.webp\n"
+            )
+            log.write_text("")
+            subprocess.check_call(
+                [str(ROOT / "bin/before-sunset-apply"), "spacedock-light", ""],
+                env=env,
+            )
+            self.assertFalse((state_dir / "spacedock-light").exists())
+            self.assertEqual(log.read_text().splitlines(), ["theme-set skip=0 spacedock-light"])
+
+            # Legacy omarchy-theme-set (without THEME_BACKGROUND_STATE_PATH) keeps SKIP_BACKGROUND + bg-set.
+            fake_set.write_text(
+                f'#!/bin/bash\necho "legacy-set skip=${{OMARCHY_THEME_SKIP_BACKGROUND:-0}} $*" >> "{log}"\n'
+            )
+            fake_set.chmod(0o755)
+            log.write_text("")
+            subprocess.check_call(
+                [str(ROOT / "bin/before-sunset-apply"), "spacedock-light", "1-horizon.webp"],
+                env=env,
+            )
+            self.assertEqual(
+                log.read_text().splitlines(),
+                [
+                    "legacy-set skip=1 spacedock-light",
+                    f"bg-set {theme_bg}/1-horizon.webp",
+                ],
+            )
+
+    def test_bg_state_attributes_cross_theme_path_to_path_theme(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            home = tmp / "home"
+            xdg = tmp / "xdg"
+            current = home / ".local/state/omarchy/current"
+            dark_bg_dir = home / ".config/omarchy/themes/spacedock-dark/backgrounds"
+            for d in (current, dark_bg_dir, xdg):
+                d.mkdir(parents=True)
+            dark_bg = dark_bg_dir / "1-horizon.png"
+            dark_bg.write_bytes(b"\x89PNG\r\n\x1a\n")
+            (current / "background").symlink_to(dark_bg)
+            (current / "theme.name").write_text("spacedock-light\n")
+
+            env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=str(xdg))
+            out = json.loads(
+                subprocess.check_output([str(ROOT / "bin/before-sunset-bg-state")], env=env, text=True)
+            )
+            self.assertEqual(out["theme"], "spacedock-dark")
+
 
 if __name__ == "__main__":
     unittest.main()

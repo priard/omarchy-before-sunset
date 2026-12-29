@@ -2,12 +2,17 @@
 
 # Apply a theme, keeping the background the user last chose for it.
 #
-# omarchy-theme-set picks a theme's first background whenever it enters that
-# theme, because the current-background symlink still points into the previous
-# theme's directory and so matches nothing in the new one. Left alone, that
-# means every automatic day/night switch silently discards the wallpaper you
-# picked. When a background is remembered for the theme, this resolves it up
-# front, applies the theme without touching the background, and restores it.
+# Older Omarchy versions pick a theme's first background whenever entering a
+# theme, because current/background still points into the previous theme's
+# directory. Newer Omarchy (4.6+) remembers per-theme backgrounds in
+# ~/.local/state/omarchy/theme-backgrounds/<theme> and applies the theme,
+# wallpaper, and any background intro atomically under one lock.
+#
+# Passing OMARCHY_THEME_SKIP_BACKGROUND=1 and calling omarchy-theme-bg-set
+# afterwards on 4.6+ leaves current/background pointing at the previous theme
+# while the new theme is already active (and while an intro plays
+# asynchronously), which can flash the old wallpaper and poison
+# theme-backgrounds/<theme> with the previous theme's file on the next switch.
 #
 # Usage: before-sunset-apply <theme-slug> [background-filename]
 
@@ -17,6 +22,15 @@ theme=${1:-}
 wanted=${2:-}
 
 [[ -n $theme ]] || { echo "usage: before-sunset-apply <theme-slug> [background-filename]" >&2; exit 1; }
+# Reject anything that could climb out of a theme directory or read as an option.
+[[ $theme =~ ^[a-z0-9_][a-z0-9._+-]{0,127}$ && $theme != *..* ]] || {
+  echo "before-sunset-apply: invalid theme slug '$theme'" >&2
+  exit 1
+}
+
+USER_BG_DIR="$HOME/.config/omarchy/backgrounds/$theme"
+STATE_DIR="$HOME/.local/state/omarchy/theme-backgrounds"
+CURRENT_THEME_NAME_PATH="$HOME/.local/state/omarchy/current/theme.name"
 
 # The stable homes for a theme's backgrounds. Deliberately not
 # ~/.local/state/omarchy/current/theme/backgrounds, which is a staging
@@ -30,7 +44,7 @@ resolve_background() {
   [[ $name != */* ]] || return 1
 
   for dir in \
-    "$HOME/.config/omarchy/backgrounds/$theme" \
+    "$USER_BG_DIR" \
     "$HOME/.config/omarchy/themes/$theme/backgrounds" \
     "${OMARCHY_PATH:-/usr/share/omarchy}/themes/$theme/backgrounds"; do
     [[ -f $dir/$name ]] || continue
@@ -41,7 +55,51 @@ resolve_background() {
   return 1
 }
 
-if background=$(resolve_background "$wanted"); then
+omarchy_theme_set_bin=$(command -v omarchy-theme-set 2>/dev/null || true)
+supports_theme_bg_state=0
+if [[ -n $omarchy_theme_set_bin && -r $omarchy_theme_set_bin ]] \
+  && grep -q 'THEME_BACKGROUND_STATE_PATH' "$omarchy_theme_set_bin" 2>/dev/null; then
+  supports_theme_bg_state=1
+fi
+
+current_theme=""
+if [[ -r $CURRENT_THEME_NAME_PATH ]]; then
+  current_theme=$(tr '[:upper:]' '[:lower:]' <"$CURRENT_THEME_NAME_PATH" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/[[:space:]]\+/-/g' || true)
+fi
+
+if (( supports_theme_bg_state )); then
+  state_file="$STATE_DIR/$theme"
+  if background=$(resolve_background "$wanted"); then
+    # Theme-owned files go through current/theme/backgrounds/<name>, which
+    # omarchy-theme-set translates into the staged next-theme directory so the
+    # theme, wallpaper, and intro transition atomically. User-added files under
+    # ~/.config/omarchy/backgrounds/<theme>/ keep their stable path.
+    if [[ $background == "$USER_BG_DIR"/* ]]; then
+      state_target="$background"
+    else
+      state_target="$HOME/.local/state/omarchy/current/theme/backgrounds/$wanted"
+    fi
+    if mkdir -p "$STATE_DIR" 2>/dev/null && [[ ! -L $state_file ]]; then
+      printf '%s\n' "$state_target" >"$state_file" 2>/dev/null || true
+    fi
+    if [[ $current_theme == "$theme" ]]; then
+      # Re-invoking omarchy-theme-set on the active theme cycles backgrounds.
+      omarchy-theme-bg-set "$background"
+    else
+      omarchy-theme-set "$theme"
+    fi
+  else
+    # Drop a previously poisoned state file pointing into another theme's folder
+    # so omarchy-theme-set falls back to this theme's own first background.
+    if [[ -f $state_file && ! -L $state_file ]]; then
+      existing=$(cat "$state_file" 2>/dev/null || true)
+      if [[ $existing == */themes/* && $existing != */themes/"$theme"/* ]]; then
+        rm -f -- "$state_file" 2>/dev/null || true
+      fi
+    fi
+    omarchy-theme-set "$theme"
+  fi
+elif background=$(resolve_background "$wanted"); then
   OMARCHY_THEME_SKIP_BACKGROUND=1 omarchy-theme-set "$theme" || exit $?
   omarchy-theme-bg-set "$background"
 else

@@ -45,6 +45,16 @@ link="$HOME/.local/state/omarchy/current/background"
 path=$(readlink -f "$link" 2>/dev/null) || exit 0
 [[ -f $path ]] || exit 0
 
+# If current/background points straight into a different theme's directory
+# (e.g. mid-switch before the symlink catches up), attribute it to that theme
+# rather than recording another theme's wallpaper under the incoming theme.
+if [[ -n $theme && $path =~ /themes/([^/]+)/backgrounds/ ]]; then
+  path_theme=$(tr '[:upper:]' '[:lower:]' <<<"${BASH_REMATCH[1]}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/[[:space:]]\+/-/g' || true)
+  if [[ -n $path_theme && $path_theme != "$theme" ]]; then
+    theme="$path_theme"
+  fi
+fi
+
 name=$(basename "$path")
 file_id=$(stat -Lc '%d:%i' "$path" 2>/dev/null || true)
 file_id="${file_id}:${path}"

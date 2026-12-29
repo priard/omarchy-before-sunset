@@ -340,7 +340,8 @@ function extractRawConfig(payload) {
 }
 
 function maybeInferCapability(s, decoded) {
-  if (decoded.hasBackgroundKey && s.capabilitySource === "none") {
+  if (decoded.hasBackgroundKey
+      && (s.capabilitySource === "none" || s.capabilitySource === "fallback")) {
     s.capability = "modern"
     s.capabilitySource = "inferred"
   }
@@ -425,7 +426,7 @@ function transition(old, event, payload) {
       }
       var capChanged = s.capability !== capVal
       s.capability = capVal
-      s.capabilitySource = capProbed ? "probed" : "inferred"
+      s.capabilitySource = capProbed ? "probed" : "fallback"
       if (capChanged) {
         if (s.rawBarConfig !== null) {
           var redecoded = decodeBarConfig(s.rawBarConfig, capVal)
@@ -480,8 +481,10 @@ function transition(old, event, payload) {
   if (event === "live") {
     var rawCfg = extractRawConfig(payload)
     s.rawBarConfig = rawCfg
+    var prevCap = s.capability
     var decoded = decodeBarConfig(rawCfg, s.capability)
     maybeInferCapability(s, decoded)
+    if (s.capability !== prevCap) decoded = decodeBarConfig(rawCfg, s.capability)
     s.barKnown = decoded.known
 
     if (!decoded.known) {
@@ -576,8 +579,10 @@ function transition(old, event, payload) {
     s.write.inFlight = null
     var finRaw = extractRawConfig(p)
     if (finRaw !== null) s.rawBarConfig = finRaw
+    var prevFinCap = s.capability
     var finDecoded = decodeBarConfig(finRaw, s.capability)
     maybeInferCapability(s, finDecoded)
+    if (s.capability !== prevFinCap) finDecoded = decodeBarConfig(finRaw, s.capability)
     s.barKnown = finDecoded.known
     if (finDecoded.known) s.qmlLive = finDecoded.live
 
